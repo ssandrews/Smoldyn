@@ -64,6 +64,9 @@ target_link_libraries(testcode PRIVATE smoldyn_static)
 add_executable(testgetters S97_libsmoldyn/testgetters.c)
 target_link_libraries(testgetters PRIVATE smoldyn_static)
 
+add_executable(teststepping S97_libsmoldyn/teststepping.c)
+target_link_libraries(teststepping PRIVATE smoldyn_static)
+
 if(UNIX)
    # can't get them to work on Windows.
    add_test(NAME test_test1.cpp COMMAND $<TARGET_FILE:test1>)
@@ -71,10 +74,12 @@ if(UNIX)
    add_test(NAME test_testcode.cpp COMMAND $<TARGET_FILE:testcode>)
    add_test(NAME test_testgetters.c COMMAND $<TARGET_FILE:testgetters>
        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-   set_tests_properties(test_test1.cpp test_test1.c test_testcode.cpp test_testgetters.c PROPERTIES
+   add_test(NAME test_teststepping.c COMMAND $<TARGET_FILE:teststepping>
+       WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+   set_tests_properties(test_test1.cpp test_test1.c test_testcode.cpp test_testgetters.c test_teststepping.c PROPERTIES
        ENVIRONMENT SMOLDYN_NO_PROMPT=1)
    # Smoldyn's graphics can end the process with exit code 0, so require the
    # final line to be sure every check ran.
-   set_tests_properties(test_testgetters.c PROPERTIES
-       PASS_REGULAR_EXPRESSION "testgetters: all checks passed")
+   set_tests_properties(test_testgetters.c test_teststepping.c PROPERTIES
+       PASS_REGULAR_EXPRESSION "all checks passed")
 endif()
