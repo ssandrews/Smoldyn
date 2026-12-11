@@ -4,6 +4,7 @@
 
 pub mod app;
 mod ffi;
+pub mod history;
 pub mod runner;
 pub mod scene;
 pub mod sim;

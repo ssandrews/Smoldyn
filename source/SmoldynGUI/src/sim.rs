@@ -257,6 +257,20 @@ impl Sim {
             .collect()
     }
 
+    /// Returns the number of molecules of each species, in all states, in
+    /// Smoldyn's order.
+    pub fn counts(&self) -> Vec<i64> {
+        // SAFETY: self.ptr is a live simulation.
+        let n = unsafe { ffi::smolGetSpeciesCount(self.ptr) }.max(0) as usize;
+        let mut counts = vec![0 as c_int; n + 1];
+        // SAFETY: counts has the smolGetSpeciesCount + 1 values it needs.
+        let code = unsafe { ffi::smolGetMoleculeCounts(self.ptr, ffi::MS_ALL, counts.as_mut_ptr()) };
+        if code < ffi::EC_WARNING {
+            return vec![0; n];
+        }
+        counts[1..].iter().map(|&c| c as i64).collect()
+    }
+
     /// Returns the species names, in Smoldyn's order.
     pub fn species(&self) -> Vec<String> {
         // SAFETY: self.ptr is a live simulation.

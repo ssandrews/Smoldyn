@@ -49,8 +49,10 @@ pub struct SmoldynApp {
     title: String,
     /// A line of the file to scroll to once, such as the line with an error.
     scroll_to_line: Option<usize>,
-    /// The tab in the middle of the window: [`VIEW_TAB`] or [`MODEL_TAB`].
+    /// The tab in the middle of the window: [`VIEW_TAB`], [`PLOT_TAB`] or [`MODEL_TAB`].
     tab: usize,
+    /// Whether the plot's count axis is logarithmic.
+    log_counts: bool,
     viewer: Viewer,
     /// The dialog that asks to replace existing output files, while it is open.
     replace: Option<ReplaceRequest>,
@@ -61,8 +63,10 @@ pub struct SmoldynApp {
 
 /// The tab that shows the simulation.
 pub const VIEW_TAB: usize = 0;
+/// The tab that plots molecule counts over time.
+pub const PLOT_TAB: usize = 1;
 /// The tab that shows the configuration file.
-pub const MODEL_TAB: usize = 1;
+pub const MODEL_TAB: usize = 2;
 
 impl SmoldynApp {
     /// Creates the window's state, loading `file` if given.
@@ -78,6 +82,7 @@ impl SmoldynApp {
             title: String::new(),
             scroll_to_line: None,
             tab: VIEW_TAB,
+            log_counts: false,
             viewer: Viewer::default(),
             replace: None,
             replace_allowed: None,
@@ -163,8 +168,11 @@ impl SmoldynApp {
         self.log.drain(..excess);
     }
 
-    /// The selected tab: [`VIEW_TAB`] or [`MODEL_TAB`].
+    /// The selected tab: [`VIEW_TAB`], [`PLOT_TAB`] or [`MODEL_TAB`].
     pub fn tab(&self) -> usize { self.tab }
+
+    /// The molecule counts recorded for the plot.
+    pub fn history(&self) -> crate::history::History { self.runner.history().clone() }
 
     /// The simulation view, with its camera.
     pub fn viewer(&self) -> &Viewer { &self.viewer }
@@ -210,13 +218,14 @@ impl SmoldynApp {
             .show(ui, |ui| {
                 if self.model.is_some() {
                     // segments, unlike a tab bar, name each choice for screen readers
-                    ui.add(SegmentedControl::new(&mut self.tab, ["View", "Model"]).size(SegmentedSize::Small));
+                    ui.add(SegmentedControl::new(&mut self.tab, ["View", "Plot", "Model"]).size(SegmentedSize::Small));
                     ui.add_space(6.0);
                 }
-                if self.tab == VIEW_TAB && self.model.is_some() {
-                    self.view_panel(ui, &theme);
-                } else {
-                    self.model_panel(ui, &theme);
+                match self.tab {
+                    _ if self.model.is_none() => self.model_panel(ui, &theme),
+                    VIEW_TAB => self.view_panel(ui, &theme),
+                    PLOT_TAB => self.plot_panel(ui, &theme),
+                    _ => self.model_panel(ui, &theme),
                 }
             });
         self.replace_files_dialog(&ctx, &theme);
@@ -281,6 +290,84 @@ impl SmoldynApp {
         let molecules = self.view.molecules.clone();
         egui::Frame::NONE.corner_radius(8.0).show(ui, |ui| {
             self.viewer.show(ui, &scene, &molecules, self.view.time);
+        });
+    }
+
+    /// Plots the number of molecules of each species over time.
+    fn plot_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let pal = &theme.palette;
+        // copy the lines out, so the simulation thread isn't kept waiting while drawing
+        let (load, stride, mut lines) = {
+            let history = self.runner.history();
+            let lines: Vec<(String, Vec<[f64; 2]>)> = history
+                .species
+                .iter()
+                .zip(&history.counts)
+                .map(|(name, counts)| (name.clone(), history.times.iter().zip(counts).map(|(&t, &n)| [t, n]).collect()))
+                .collect();
+            (history.load, history.stride(), lines)
+        };
+        if lines.is_empty() || lines[0].1.is_empty() {
+            let message = match &self.view.status {
+                Status::Loading => "Loading…",
+                Status::Failed(_) => "The file could not be loaded. See the Model tab and the log.",
+                _ => "This model has no species to plot.",
+            };
+            ui.centered_and_justified(|ui| ui.label(RichText::new(message).color(pal.text_muted)));
+            return;
+        }
+        // end the lines at the latest state, which is newer than the last sample while running
+        if lines.len() == self.view.species.len() && lines[0].1.last().is_some_and(|p| p[0] < self.view.time) {
+            for ((_, points), (_, count)) in lines.iter_mut().zip(&self.view.species) {
+                points.push([self.view.time, *count as f64]);
+            }
+        }
+
+        ui.horizontal(|ui| {
+            ui.add(Checkbox::new(&mut self.log_counts, "Log scale"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let every = if stride == 1 { "every time step".to_string() } else { format!("every {stride} time steps") };
+                ui.label(RichText::new(format!("Counts recorded {every}")).color(pal.text_faint).small());
+            });
+        });
+        ui.add_space(4.0);
+
+        let log = self.log_counts;
+        let colors = series_colors(&self.view, ui.visuals().extreme_bg_color, pal);
+        let mut plot = egui_plot::Plot::new(("counts", load)) // a new plot, fitted afresh, for each load
+            .include_y(0.0)
+            .grid_color(pal.text_faint.gamma_multiply(0.45))
+            .legend(egui_plot::Legend::default().position(egui_plot::Corner::RightTop))
+            .x_axis_label("Time")
+            .y_axis_label(if log { "Molecules (log scale)" } else { "Molecules" })
+            .label_formatter(move |hover| match hover {
+                egui_plot::HoverPosition::NearDataPoint { plot_name, position, .. } => {
+                    let count = if log { 10f64.powf(position.y).round() } else { position.y };
+                    Some(format!("{plot_name}\ntime {}\n{} molecules", number(position.x), number(count)))
+                }
+                _ => None,
+            });
+        if log {
+            plot = plot
+                .y_grid_spacer(egui_plot::uniform_grid_spacer(|input| {
+                    let step = input.base_step_size.max(1.0).ceil();
+                    [step, step * 5.0, step * 25.0]
+                }))
+                .y_axis_formatter(|mark, _| if (mark.value - mark.value.round()).abs() < 1e-9 { number(10f64.powf(mark.value).round()) } else { String::new() });
+        }
+        plot.show(ui, |plot_ui| {
+            for (i, (name, points)) in lines.into_iter().enumerate() {
+                let color = colors.get(i).copied().unwrap_or(pal.text);
+                // a log axis can't show 0, so the line breaks there; the pieces share a name, so one legend entry
+                let pieces: Vec<Vec<[f64; 2]>> = if log {
+                    points.split(|p| p[1] <= 0.0).filter(|piece| !piece.is_empty()).map(|piece| piece.iter().map(|&[t, n]| [t, n.log10()]).collect()).collect()
+                } else {
+                    vec![points]
+                };
+                for piece in pieces {
+                    plot_ui.line(egui_plot::Line::new(name.clone(), piece).color(color).width(1.5).allow_band(false));
+                }
+            }
         });
     }
 
@@ -520,6 +607,41 @@ impl SmoldynApp {
 
 impl eframe::App for SmoldynApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) { self.show(ui); }
+}
+
+/// The plot color of each species: its drawing color in the state most of its
+/// molecules are in, lightened or darkened until it shows on the plot's
+/// background. A species whose color is too close to an earlier species'
+/// color gets a theme color instead.
+fn series_colors(view: &View, background: Color32, pal: &elegance::Palette) -> Vec<Color32> {
+    let fallback = [pal.blue, pal.red, pal.green, pal.amber, pal.purple, pal.text_muted];
+    let toward = if luminance(background) < 0.5 { Color32::WHITE } else { Color32::BLACK };
+    let mut chosen: Vec<Color32> = Vec::new();
+    for i in 0..view.species.len() {
+        let state = view.usual_states.get(i).copied().unwrap_or(0);
+        let own = view.scene.as_ref().and_then(|s| s.style(i as u32 + 1, state)).map(|s| color([s.color[0], s.color[1], s.color[2], 1.0]));
+        let visible = |c: Color32| (luminance(c) - luminance(background)).abs() > 0.15;
+        let distinct = |c: Color32, chosen: &[Color32]| chosen.iter().all(|&d| distance(c, d) > 60.0);
+        let own = own.map(|c| (0..=7).map(|k| c.lerp_to_gamma(toward, k as f32 * 0.1)).find(|&c| visible(c)).unwrap_or(c));
+        let pick = match own {
+            Some(c) if distinct(c, &chosen) => c,
+            _ => fallback.iter().copied().find(|&c| distinct(c, &chosen)).unwrap_or(fallback[i % fallback.len()]),
+        };
+        chosen.push(pick);
+    }
+    chosen
+}
+
+/// Relative luminance, from 0 (black) to 1 (white).
+fn luminance(c: Color32) -> f32 {
+    let lin = |v: u8| egui::ecolor::linear_f32_from_gamma_u8(v);
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+/// Distance between two colors, in 8-bit RGB units.
+fn distance(a: Color32, b: Color32) -> f32 {
+    let d = |x: u8, y: u8| (x as f32 - y as f32).powi(2);
+    (d(a.r(), b.r()) + d(a.g(), b.g()) + d(a.b(), b.b())).sqrt()
 }
 
 fn status_badge(status: &Status) -> (&'static str, BadgeTone) {

@@ -152,6 +152,20 @@ fn runner_runs_steps_pauses_and_resets() {
     let total: i64 = view.species.iter().map(|(_, n)| n).sum();
     assert_eq!(total, 100);
 
+    // the plot's history has every step, and agrees with Smoldyn's own molcount command
+    let history = runner.history().clone();
+    assert_eq!((history.load, history.species.clone(), history.len(), history.stride()), (1, vec!["A".to_string(), "B".to_string()], 101, 1));
+    assert_eq!((history.times[0], history.counts[0][0], history.counts[1][0]), (0.0, 100.0, 0.0));
+    assert!((history.times[100] - 1.0).abs() < 1e-9);
+    assert!((0..101).all(|k| history.counts[0][k] + history.counts[1][k] == 100.0));
+    assert_eq!(history.counts[0][100], view.species[0].1 as f64);
+    let written = std::fs::read_to_string(path.with_file_name("counts.txt")).unwrap();
+    for row in written.lines() {
+        let v: Vec<f64> = row.split_whitespace().map(|x| x.parse().unwrap()).collect();
+        let k = (v[0] / 0.01).round() as usize;
+        assert_eq!([history.counts[0][k], history.counts[1][k]], [v[1], v[2]], "at time {}", v[0]);
+    }
+
     // finished: Run and Step do nothing until Reset
     runner.send(Command::Step);
     runner.send(Command::Run);
@@ -162,6 +176,8 @@ fn runner_runs_steps_pauses_and_resets() {
     let view = wait_for(&runner, "reset", |v| v.status == Status::Ready);
     assert_eq!((view.steps, view.time), (0, 0.0));
     assert_eq!(view.species[0], ("A".to_string(), 100));
+    let history = runner.history().clone();
+    assert_eq!((history.load, history.len()), (2, 1), "a new history for each load");
 
     let log = runner.take_log();
     assert!(log.iter().any(|l| l.text.contains("SIMULATION PARAMETERS")));

@@ -89,6 +89,7 @@ unsafe extern "C" {
     pub fn smolGetBoundaries(sim: SimPtr, lowbounds: *mut c_double, highbounds: *mut c_double, types: *mut c_char) -> c_int;
 
     pub fn smolGetSpeciesCount(sim: SimPtr) -> c_int;
+    pub fn smolGetMoleculeCounts(sim: SimPtr, state: c_int, counts: *mut c_int) -> c_int;
     pub fn smolGetSpeciesName(sim: SimPtr, speciesindex: c_int, species: *mut c_char);
     pub fn smolGetMoleculeCount(sim: SimPtr, species: *const c_char, state: c_int) -> c_int;
     pub fn smolGetMoleculeStyle(sim: SimPtr, species: *const c_char, state: c_int, size: *mut c_double, color: *mut c_double) -> c_int;

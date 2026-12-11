@@ -4,7 +4,7 @@
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use smoldyn_gui::SmoldynApp;
-use smoldyn_gui::app::{MODEL_TAB, VIEW_TAB};
+use smoldyn_gui::app::{MODEL_TAB, PLOT_TAB, VIEW_TAB};
 use smoldyn_gui::runner::{Command, Status};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
@@ -121,6 +121,22 @@ fn open_run_to_the_end_and_reset() {
     assert!(harness.state().log().iter().any(|l| l.text.contains("SIMULATION PARAMETERS")));
     screenshot(&mut harness, "finished");
 
+    harness.get_by_label("Plot").click();
+    harness.run_steps(3);
+    assert_eq!(harness.state().tab(), PLOT_TAB);
+    let history = harness.state().history();
+    assert_eq!((history.len(), history.counts[0][0]), (201, 200.0));
+    harness.get_by_label("Counts recorded every time step");
+    screenshot(&mut harness, "plot");
+    let image = harness.render().unwrap();
+    let reddish = image.pixels().filter(|p| p[0] > 150 && p[1] < 90 && p[2] < 90).count();
+    assert!(reddish > 300, "species A's red line is drawn: {reddish} pixels");
+    harness.get_by_label("Log scale").click();
+    harness.run_steps(3);
+    screenshot(&mut harness, "plot-log");
+    harness.get_by_label("View").click();
+    harness.run_steps(2);
+
     harness.get_by_label("Reset").click();
     wait_for(&mut harness, "reset", |app| app.view().status == Status::Ready && app.view().steps == 0);
     harness.get_by_label("Ready");
@@ -208,6 +224,22 @@ fn space_runs_and_pauses() {
     harness.run_steps(3);
     harness.get_by_label("Dark theme");
     screenshot(&mut harness, "light");
+
+    // a long run: the plot's history is thinned, evenly, and still starts at 0
+    harness.key_press(egui::Key::Space);
+    wait_for(&mut harness, "a long run", |app| app.view().steps > 6000);
+    harness.key_press(egui::Key::Space);
+    wait_for(&mut harness, "paused", |app| app.view().status == Status::Paused);
+    let history = harness.state().history();
+    assert!(history.stride() >= 2 && history.len() < smoldyn_gui::history::MAX_SAMPLES, "stride {} with {} samples", history.stride(), history.len());
+    assert_eq!(history.times[0], 0.0);
+    let gap = history.times[1] - history.times[0];
+    assert!(history.times.windows(2).all(|w| (w[1] - w[0] - gap).abs() < 1e-6), "evenly spaced");
+    assert!((gap - 0.01 * history.stride() as f64).abs() < 1e-9);
+    harness.get_by_label("Plot").click();
+    harness.run_steps(3);
+    harness.get_by_label_contains(&format!("every {} time steps", history.stride()));
+    screenshot(&mut harness, "plot-light");
 }
 
 #[test]

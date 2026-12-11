@@ -2,8 +2,8 @@
 
 A graphical interface for Smoldyn. It opens a configuration file, runs the
 simulation with Run, Pause, Step and Reset, draws the molecules and surfaces
-in 1, 2 or 3 dimensions as they move, and shows the simulation time, molecule
-counts and Smoldyn's output. The command-line `smoldyn` program is
+in 1, 2 or 3 dimensions as they move, plots molecule counts over time, and
+shows Smoldyn's output. The command-line `smoldyn` program is
 unchanged.
 
 The GUI talks to Smoldyn only through Libsmoldyn's C API (`libsmoldyn.h`). It
@@ -42,6 +42,13 @@ rebuild it.
   move a 1D or 2D one), right-drag to move a 3D view, scroll to zoom, and
   double-click to return to the starting view. Above 300,000 molecules, an
   even sample is drawn.
+- The **Plot** tab plots the number of molecules of each species over time,
+  in the species' colors (lightened or darkened if needed to show on the
+  background). Click a name in the legend to hide its line, drag to move,
+  scroll to zoom, and double-click to fit the whole run; **Log scale** makes
+  the count axis logarithmic. Counts are recorded every time step; on long
+  runs, every other sample is dropped whenever there are 4,096, so the plot
+  covers the whole run at evenly spaced times. The plot names the spacing.
 - The **Model** tab shows the configuration file. Load errors switch to it and
   highlight the line that Smoldyn could not read.
 - The log shows Smoldyn's output; **Show details** adds its verbose output.
@@ -68,6 +75,7 @@ relies on have their own C tests in `examples/S97_libsmoldyn`
 | `src/ffi.rs` | Declarations of the Libsmoldyn functions used |
 | `src/sim.rs` | `Sim`, a safe wrapper for one simulation, and Smoldyn's log |
 | `src/runner.rs` | The thread that owns the simulation and runs time steps |
+| `src/history.rs` | Molecule counts over time, for the plot |
 | `src/scene.rs` | What the view draws: styles, surfaces and molecules |
 | `src/viewer.rs` | Draws the simulation and moves the camera |
 | `src/app.rs` | The window |

@@ -4,6 +4,7 @@
 //! while the simulation is running, and publishes a [`View`] of its state and
 //! Smoldyn's log lines about 30 times a second.
 
+use crate::history::History;
 use crate::scene::{Molecules, Scene};
 use crate::sim::{LogAssembler, LogLine, MoleculeBuffer, OutputFile, Sim, StepResult, set_log_sink};
 use std::path::PathBuf;
@@ -104,6 +105,7 @@ struct Shared {
 pub struct Runner {
     commands: Option<Sender<Command>>,
     shared: Arc<Mutex<Shared>>,
+    history: Arc<Mutex<History>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -125,9 +127,12 @@ impl Runner {
             }
         });
 
+        let history = Arc::new(Mutex::new(History::default()));
         let (tx, rx) = mpsc::channel();
         let worker = Worker {
             shared: shared.clone(),
+            history: history.clone(),
+            loads: 0,
             repaint,
             sim: None,
             view: View::default(),
@@ -138,7 +143,7 @@ impl Runner {
             .name("smoldyn".into())
             .spawn(move || worker.run(rx))
             .expect("start the simulation thread");
-        Runner { commands: Some(tx), shared, thread: Some(thread) }
+        Runner { commands: Some(tx), shared, history, thread: Some(thread) }
     }
 
     /// Sends a command to the simulation thread.
@@ -153,6 +158,10 @@ impl Runner {
 
     /// Removes and returns the log lines written since the last call.
     pub fn take_log(&self) -> Vec<LogLine> { std::mem::take(&mut lock(&self.shared).log) }
+
+    /// The molecule counts recorded since the file was loaded. Hold the lock
+    /// briefly: the simulation thread waits for it to record.
+    pub fn history(&self) -> std::sync::MutexGuard<'_, History> { self.history.lock().unwrap_or_else(|e| e.into_inner()) }
 }
 
 impl Drop for Runner {
@@ -168,6 +177,9 @@ fn lock(shared: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> { shared.lo
 
 struct Worker {
     shared: Arc<Mutex<Shared>>,
+    history: Arc<Mutex<History>>,
+    /// Number of loads, which identifies each history.
+    loads: u64,
     repaint: Arc<dyn Fn() + Send + Sync>,
     sim: Option<Sim>,
     view: View,
@@ -240,12 +252,18 @@ impl Worker {
         self.files_open = false;
         self.view = View { path: Some(path.clone()), status: Status::Loading, ..View::default() };
         self.publish();
+        self.loads += 1;
         match Sim::load(&path) {
             Ok(sim) => {
+                *self.history.lock().unwrap_or_else(|e| e.into_inner()) = History::new(self.loads, sim.species());
                 self.sim = Some(sim);
+                self.record();
                 self.view.status = Status::Ready;
             }
-            Err(message) => self.view.status = Status::Failed(message),
+            Err(message) => {
+                *self.history.lock().unwrap_or_else(|e| e.into_inner()) = History::new(self.loads, Vec::new());
+                self.view.status = Status::Failed(message);
+            }
         }
         self.publish();
     }
@@ -275,9 +293,16 @@ impl Worker {
             self.files_open = true;
         }
         match sim.step() {
-            StepResult::Continue => self.view.steps += 1,
+            StepResult::Continue => {
+                self.view.steps += 1;
+                let wanted = self.history.lock().unwrap_or_else(|e| e.into_inner()).wants(self.view.steps);
+                if wanted {
+                    self.record();
+                }
+            }
             StepResult::Finished(message) => {
                 self.view.steps += 1;
+                self.record();
                 self.read_state();
                 self.view.status = Status::Finished(message);
                 self.sim = None;
@@ -286,7 +311,16 @@ impl Worker {
         }
     }
 
+    /// Adds the current molecule counts to the history.
+    fn record(&mut self) {
+        let Some(sim) = self.sim.as_ref() else { return };
+        let counts = sim.counts();
+        let time = sim.times().now;
+        self.history.lock().unwrap_or_else(|e| e.into_inner()).push(time, &counts, || sim.species());
+    }
+
     fn fail(&mut self, message: String) {
+        self.record();
         self.read_state();
         self.view.status = Status::Failed(message);
         self.sim = None;
