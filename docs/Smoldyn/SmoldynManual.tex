@@ -4965,6 +4965,11 @@ Python: \ttt{ErrorCode setSpeciesMobility(str species, MolecState state, float d
 Python: \textit{species}\ttt{.difc}\\
 Sets any or all of the mobility coefficients for species \ttt{species} (which may be ``all") and state \ttt{state} (which may be \ttt{MSall}). \ttt{difc} is the isotropic diffusion coefficient, \ttt{drift} is the drift vector, and \ttt{difmatrix} is the square of the anisotropic diffusion matrix (see the User's manual). To not set coefficients, enter a negative number in \ttt{difc} and/or enter a \ttt{NULL} pointer in the other inputs, respectively.
 
+\item[GetSpeciesMobility]
+\hfill \\
+C/C++: \ttt{enum ErrorCode smolGetSpeciesMobility(simptr sim, const char *species, enum MolecState state, double *difc, double *drift, double *difmatrix)}\\
+Returns the mobility coefficients of species \ttt{species} in state \ttt{state}; neither can be ``all". \ttt{difc} is set to the isotropic diffusion coefficient, \ttt{drift} to the drift vector (zeros if there is no drift), and \ttt{difmatrix} to the square root of the anisotropic diffusion matrix, as a \ttt{dim}$\times$\ttt{dim} array (if none was set, it is the isotropic matrix that \ttt{difc} implies). Enter \ttt{NULL} for any that are not wanted. This function, together with \ttt{smolSetSpeciesMobility}, lets a program change diffusion coefficients while a simulation runs.
+
 The last version shown can also be used to get the diffusion coefficient for a species.
 
 \item[SetSpeciesSurfaceDrift]
@@ -5486,6 +5491,11 @@ C/C++: \ttt{int smolGetReactionIndex(simptr sim, int *orderptr, char *reaction)}
 C/C++: \ttt{int smolGetReactionIndexNT(simptr sim, int *orderptr, char *reaction)}\\
 Python: \ttt{int getReactionIndex(List[int] orderptr, str reaction)}\\
 Returns the index and order for the reaction that is named \ttt{reaction}. If the order is known, send in \ttt{orderptr} pointing to this value. If it is not known, send in \ttt{orderptr} equal to either \ttt{NULL} or pointing to a negative number; in this case, it will be returned pointing to the reaction order, if the reaction was found. On failure, this returns the error code, cast as an integer. The ``NT'' version is identical but errors don't get displayed to the stderr output or cause exceptions to be thrown.
+
+\item[GetReactionCount]
+\hfill \\
+C/C++: \ttt{int smolGetReactionCount(simptr sim, int order)}\\
+Returns the number of reactions of order \ttt{order} (0, 1, or 2), which are numbered from 0 for \ttt{smolGetReactionName}, or an error code (which is negative).
 
 \item[GetReactionName]
 \hfill \\

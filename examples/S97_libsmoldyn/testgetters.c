@@ -1,7 +1,7 @@
 /* Tests the Libsmoldyn getter functions that let a client, such as a graphical
  user interface, read a simulation's state: dimension, times, boundaries,
  graphics settings, species and molecule styles, molecule positions, surface
- styles and panel geometry, molecule counts, output files, plus the non-variadic logging callback.
+ styles and panel geometry, molecule counts, output files, mobility and reactions, plus the non-variadic logging callback.
 
  The test writes its own configuration file, loads it, checks the values it
  reads back against the file, runs part of the simulation, and checks that
@@ -209,6 +209,54 @@ static void testloadedmodel(simptr sim) {
 
 /* A sim built through the API, with no graphics statements, reports Smoldyn's
  default graphics settings. */
+/* Checks the mobility and reaction getters, and that changing a reaction rate
+ or diffusion coefficient between time steps takes effect, as a graphical
+ interface's sliders do. */
+static void testchanges(void) {
+	simptr sim;
+	double low[1]={0},high[1]={100},pos[1]={50},difc,drift[1],difm[1],rate;
+	const char *products[1]={"B"};
+	enum MolecState pstates[1]={MSsoln};
+	int k,idents[10];
+
+	sim=smolNewSim(1,low,high);
+	CHECK(sim!=NULL);
+	if(!sim) return;
+	CHECK(smolSetSimTimes(sim,0,100,0.1)==ECok);
+	CHECK(smolSetRandomSeed(sim,7)==ECok);
+	CHECK(smolAddSpecies(sim,"A",NULL)==ECok);
+	CHECK(smolAddSpecies(sim,"B",NULL)==ECok);
+	CHECK(smolSetSpeciesMobility(sim,"A",MSall,0,NULL,NULL)==ECok);
+	CHECK(smolSetSpeciesMobility(sim,"B",MSall,0.5,NULL,NULL)==ECok);
+	CHECK(smolAddReaction(sim,"r1","A",MSsoln,NULL,MSnone,1,products,pstates,0)==ECok);
+	CHECK(smolAddSolutionMolecules(sim,"A",10,pos,pos)==ECok);
+	CHECK(smolUpdateSim(sim)==ECok);
+
+	CHECK(smolGetReactionCount(sim,0)==0);
+	CHECK(smolGetReactionCount(sim,1)==1);
+	CHECK(smolGetReactionCount(sim,2)==0);
+	CHECK(smolGetReactionCount(sim,3)==(int)ECbounds);
+	CHECK(smolGetSpeciesMobility(sim,"B",MSsoln,&difc,drift,difm)==ECok);
+	CHECK(CLOSE(difc,0.5) && CLOSE(drift[0],0) && CLOSE(difm[0],sqrt(0.5)));
+	CHECK(smolGetSpeciesMobility(sim,"B",MSbsoln,&difc,NULL,NULL)==ECok && CLOSE(difc,0.5));
+	CHECK(smolGetSpeciesMobility(sim,"all",MSsoln,&difc,NULL,NULL)<0);
+	CHECK(smolGetSpeciesMobility(sim,"B",MSall,&difc,NULL,NULL)==ECsyntax);
+
+	for(k=0;k<20;k++) smolRunTimeStep(sim);
+	CHECK(smolGetMoleculeCount(sim,"A",MSall)==10);	// rate 0: nothing reacts
+	CHECK(smolGetMolecules(sim,"A",MSall,NULL,NULL,pos,1)==10 && CLOSE(pos[0],50));	// difc 0: nothing moves
+
+	CHECK(smolSetReactionRate(sim,"r1",100,0)==ECok);
+	CHECK(smolGetReactionRate(sim,"r1",&rate)==ECok && CLOSE(rate,100));
+	CHECK(smolSetSpeciesMobility(sim,"A",MSsoln,10,NULL,NULL)==ECok);
+	CHECK(smolGetSpeciesMobility(sim,"A",MSsoln,&difc,NULL,NULL)==ECok && CLOSE(difc,10));
+	smolRunTimeStep(sim);
+	CHECK(smolGetMolecules(sim,"all",MSall,idents,NULL,NULL,10)==10);
+	CHECK(smolGetMoleculeCount(sim,"B",MSall)==10);	// probability 1-exp(-10) per step
+	smolFreeSim(sim);
+	return; }
+
+
 static void testdefaults(void) {
 	simptr sim;
 	double low[2]={-1,-2},high[2]={3,4},lowout[2],highout[2],color[4],thickness;
@@ -288,6 +336,7 @@ int main(void) {
 		smolFreeSim(sim); }
 
 	testdefaults();
+	testchanges();
 
 	smolSetLogCallback(NULL,NULL);
 	if(Failures) {

@@ -114,6 +114,7 @@ int            smolGetSpeciesIndex(simptr sim,const char *species);
 int            smolGetSpeciesIndexNT(simptr sim,const char *species);
 void          smolGetSpeciesName(simptr sim,int speciesindex,char *species);
 enum ErrorCode smolSetSpeciesMobility(simptr sim,const char *species,enum MolecState state,double difc,double *drift,double *difmatrix);
+enum ErrorCode smolGetSpeciesMobility(simptr sim,const char *species,enum MolecState state,double *difc,double *drift,double *difmatrix);
 enum ErrorCode smolSetSpeciesSurfaceDrift(simptr sim,const char *species,enum MolecState state,const char *surface,enum PanelShape panelshape,double *drift);
 enum ErrorCode smolSetMoleculeColor(simptr sim, const char *species, enum MolecState state, double *color);
 enum ErrorCode smolSetMoleculeSize(simptr sim, const char *species, enum MolecState state, double size);
@@ -182,6 +183,7 @@ enum ErrorCode smolAddCompartmentLogic(simptr sim,const char *compartment,enum C
 enum ErrorCode smolAddReaction(simptr sim,const char *reaction,const char *reactant1,enum MolecState rstate1,const char *reactant2,enum MolecState rstate2,int nproduct,const char **productspecies,enum MolecState *productstates,double rate);
 int            smolGetReactionIndex(simptr sim,int *orderptr,const char *reaction);
 int            smolGetReactionIndexNT(simptr sim,int *orderptr,const char *reaction);
+int            smolGetReactionCount(simptr sim,int order);
 char*          smolGetReactionName(simptr sim,int order,int reactionindex,char *reaction);
 enum ErrorCode smolSetReactionRate(simptr sim,const char *reaction,double rate,int type);
 enum ErrorCode smolGetReactionRate(simptr sim,const char *reaction,double *rate);

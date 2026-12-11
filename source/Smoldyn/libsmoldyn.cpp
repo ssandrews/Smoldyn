@@ -5,6 +5,7 @@
  Copyright 2003-2016 by Steven Andrews.  This work is distributed under the terms
  of the Gnu Lesser General Public License (LGPL). */
 
+#include <math.h>
 #include <string.h>
 #include "../libSteve/List.h"
 #include "opengl2.h"
@@ -1415,6 +1416,32 @@ extern CSTRING enum ErrorCode smolGetMoleculeCounts(simptr sim,enum MolecState s
 	return Liberrorcode; }
 
 
+/* smolGetSpeciesMobility */
+extern CSTRING enum ErrorCode smolGetSpeciesMobility(simptr sim,const char *species,enum MolecState state,double *difc,double *drift,double *difmatrix) {
+	const char *funcname="smolGetSpeciesMobility";
+	int i,d,dim;
+	molssptr mols;
+
+	LCHECK(sim,funcname,ECmissing,"missing sim");
+	mols=sim->mols;
+	LCHECK(mols,funcname,ECnonexist,"no species defined");
+	i=smolGetSpeciesIndexNT(sim,species);
+	LCHECK(i>0,funcname,ECsame,NULL);
+	if(state==MSbsoln) state=MSsoln;
+	LCHECK(state>=0 && state<MSMAX,funcname,ECsyntax,"invalid state");
+	dim=sim->dim;
+	if(difc) *difc=mols->difc[i][state];
+	if(drift)
+		for(d=0;d<dim;d++)
+			drift[d]=mols->drift[i][state]?mols->drift[i][state][d]:0;
+	if(difmatrix)
+		for(d=0;d<dim*dim;d++)
+			difmatrix[d]=mols->difm[i][state]?mols->difm[i][state][d]:(d%(dim+1)==0?sqrt(mols->difc[i][state]):0);
+	return ECok;
+ failure:
+	return Liberrorcode; }
+
+
 /* smolSetSpeciesSurfaceDrift */
 extern CSTRING enum ErrorCode smolSetSpeciesSurfaceDrift(simptr sim,const char *species,enum MolecState state,const char *surface,enum PanelShape panelshape,double *drift) {
 	const char *funcname="smolSetSpeciesSurfaceDrift";
@@ -2536,6 +2563,18 @@ extern CSTRING int smolGetReactionIndexNT(simptr sim,int *orderptr,const char *r
 		LCHECKNT(r>=0,funcname,ECnonexist,"reaction not found");
 		if(orderptr) *orderptr=order-1; }
 	return r;
+ failure:
+	return (int)Liberrorcode; }
+
+
+/* smolGetReactionCount */
+extern CSTRING int smolGetReactionCount(simptr sim,int order) {
+	const char *funcname="smolGetReactionCount";
+
+	LCHECK(sim,funcname,ECmissing,"missing sim");
+	LCHECK(order>=0 && order<MAXORDER,funcname,ECbounds,"order out of bounds");
+	if(!sim->rxnss[order]) return 0;
+	return sim->rxnss[order]->totrxn;
  failure:
 	return (int)Liberrorcode; }
 
