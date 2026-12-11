@@ -25,6 +25,29 @@ without OpenGL, LibTiff, Python or the command-line program, and always in
 Release mode so simulations run at full speed. Changes to the Smoldyn sources
 rebuild it.
 
+### With the rest of Smoldyn
+
+Smoldyn's CMake build makes the GUI too with `-DOPTION_TARGET_GUI=ON` (off by
+default). It runs cargo, putting cargo's files in the build folder, and
+`make install` (or `cmake --install`) installs `smoldyn-gui` next to `smoldyn`
+and the examples in `share/smoldyn/examples`, where the GUI finds them:
+
+```sh
+cmake .. -DOPTION_TARGET_GUI=ON
+make && make install
+```
+
+### macOS app
+
+`macos/bundle-macos.sh` builds `target/release/Smoldyn.app`, with an icon and a
+copy of the examples (the files git tracks, without the test categories or
+files over 2 MB). To install it: `cp -R target/release/Smoldyn.app /Applications/`.
+With CMake on macOS, `make smoldyn_gui_app` does the same in the build folder.
+The icon is `macos/icon.png`, drawn by `macos/make-icon.py` (which needs Pillow).
+
+`smoldyn-gui --version` shows the GUI's and Smoldyn's versions, and
+`smoldyn-gui --examples-folder` shows where the Examples dialog looks.
+
 ## Using it
 
 - **Open** (⌘O) a configuration file, or drop one on the window. **Recent**

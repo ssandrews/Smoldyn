@@ -1,4 +1,6 @@
-//! Starts the Smoldyn window: `smoldyn-gui [configuration file]`.
+//! Starts the Smoldyn window: `smoldyn-gui [configuration file]`. Also
+//! `smoldyn-gui --version`, and `smoldyn-gui --examples-folder` to show where
+//! the Examples dialog looks.
 
 use smoldyn_gui::SmoldynApp;
 use std::path::PathBuf;
@@ -9,6 +11,13 @@ fn main() -> eframe::Result {
         let text = arg.to_string_lossy();
         if text == "--version" || text == "-V" {
             println!("smoldyn-gui {} (Smoldyn {})", env!("CARGO_PKG_VERSION"), smoldyn_gui::sim::version());
+            return Ok(());
+        }
+        if text == "--examples-folder" {
+            match smoldyn_gui::examples::examples_folder() {
+                Some(dir) => println!("{}", dir.display()),
+                None => println!("not found"),
+            }
             return Ok(());
         }
         if text.starts_with("-psn") {

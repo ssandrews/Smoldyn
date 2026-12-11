@@ -41,9 +41,11 @@ message(STATUS "Smoldyn version is set to: '${SMOLDYN_VERSION}'")
 
 option(OPTION_TARGET_SMOLDYN "Create stand-alone Smoldyn program" ON)
 option(OPTION_TARGET_LIBSMOLDYN "Create LibSmoldyn library" ON)
+option(OPTION_TARGET_GUI "Create the graphical interface, smoldyn-gui (needs Rust's cargo)" OFF)
 
 message(STATUS "Compiling for Smoldyn: ${OPTION_TARGET_SMOLDYN}")
 message(STATUS "Compiling for Libsmoldyn: ${OPTION_TARGET_LIBSMOLDYN}")
+message(STATUS "Compiling for the Smoldyn GUI: ${OPTION_TARGET_GUI}")
 
 
 ####### Compiling options ##########
@@ -478,6 +480,41 @@ if (OPTION_TARGET_LIBSMOLDYN)
             ${CMAKE_CURRENT_BINARY_DIR}/smoldynconfigure.h
             DESTINATION include)
 endif ()
+
+
+# The GUI is a Rust program in source/SmoldynGUI. Cargo builds it, along with
+# its own copy of the Smoldyn static library (without OpenGL, LibTiff or
+# Python), so it doesn't depend on the options above.
+if (OPTION_TARGET_GUI)
+  find_program(CARGO cargo HINTS "$ENV{HOME}/.cargo/bin")
+  if (NOT CARGO)
+    message(FATAL_ERROR "OPTION_TARGET_GUI needs Rust's cargo; install Rust from https://rustup.rs")
+  endif()
+  set(GUI_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/SmoldynGUI")
+  set(GUI_PROGRAM "${GUI_TARGET_DIR}/release/smoldyn-gui${CMAKE_EXECUTABLE_SUFFIX}")
+  add_custom_target(smoldyn_gui ALL
+    COMMAND ${CMAKE_COMMAND} -E env CARGO_TARGET_DIR=${GUI_TARGET_DIR}
+            ${CARGO} build --release --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/source/SmoldynGUI/Cargo.toml
+    BYPRODUCTS ${GUI_PROGRAM}
+    COMMENT "Building smoldyn-gui with cargo"
+    USES_TERMINAL)
+  install(PROGRAMS ${GUI_PROGRAM} DESTINATION bin)
+  # the Examples dialog looks in ../share/smoldyn/examples from the program
+  install(DIRECTORY examples/ DESTINATION share/smoldyn/examples
+    PATTERN "S94_archive" EXCLUDE
+    PATTERN "S95_regression" EXCLUDE
+    PATTERN "S96_bugs" EXCLUDE
+    PATTERN "S97_libsmoldyn" EXCLUDE
+    PATTERN "S98_utilityprograms" EXCLUDE
+    PATTERN "CMakeLists.txt" EXCLUDE)
+  if (APPLE)
+    add_custom_target(smoldyn_gui_app
+      COMMAND ${CMAKE_COMMAND} -E env CARGO_TARGET_DIR=${GUI_TARGET_DIR}
+              ${CMAKE_CURRENT_SOURCE_DIR}/source/SmoldynGUI/macos/bundle-macos.sh
+      COMMENT "Building Smoldyn.app in ${GUI_TARGET_DIR}/release"
+      USES_TERMINAL)
+  endif()
+endif()
 
 
 ########## configure file #########
