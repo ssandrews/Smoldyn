@@ -1,0 +1,304 @@
+//! Runs a simulation on a background thread so the window stays responsive.
+//!
+//! The window sends [`Command`]s; the thread owns the [`Sim`], runs time steps
+//! while the simulation is running, and publishes a [`View`] of its state and
+//! Smoldyn's log lines about 30 times a second.
+
+use crate::sim::{LogAssembler, LogLine, Sim, StepResult, set_log_sink};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// How long to run time steps between updates of the window.
+const FRAME: Duration = Duration::from_millis(33);
+/// The most log lines kept; older ones are dropped.
+pub const MAX_LOG_LINES: usize = 20_000;
+
+/// Requests from the window to the simulation thread.
+#[derive(Clone, Debug)]
+pub enum Command {
+    /// Load a configuration file, replacing any current simulation.
+    Load(PathBuf),
+    /// Reload the current file, which starts the simulation over.
+    Reset,
+    /// Run time steps until paused or finished.
+    Run,
+    /// Stop running after the current time step.
+    Pause,
+    /// Run exactly one time step, pausing first if running.
+    Step,
+}
+
+/// The state of the simulation.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Status {
+    /// No file is loaded.
+    #[default]
+    Empty,
+    /// The file is being read.
+    Loading,
+    /// Loaded and at its start time.
+    Ready,
+    Running,
+    Paused,
+    /// Reached the stop time or stopped by a runtime command, with Smoldyn's message.
+    Finished(String),
+    /// Loading or running failed, with Smoldyn's message.
+    Failed(String),
+}
+
+impl Status {
+    /// Whether Run and Step can do anything.
+    pub fn can_step(&self) -> bool { matches!(self, Status::Ready | Status::Running | Status::Paused) }
+}
+
+/// A copy of the simulation's state for drawing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct View {
+    pub path: Option<PathBuf>,
+    pub status: Status,
+    pub dimension: usize,
+    pub low: Vec<f64>,
+    pub high: Vec<f64>,
+    pub start: f64,
+    pub stop: f64,
+    pub dt: f64,
+    pub time: f64,
+    /// Time steps run since loading.
+    pub steps: u64,
+    /// Recent simulation speed, in time steps per second of real time.
+    pub steps_per_second: f64,
+    /// Each species and its number of molecules, in all states.
+    pub species: Vec<(String, i64)>,
+}
+
+impl View {
+    /// Fraction of the simulated time that has run, from 0 to 1.
+    pub fn progress(&self) -> f32 {
+        let span = self.stop - self.start;
+        if span > 0.0 { ((self.time - self.start) / span).clamp(0.0, 1.0) as f32 } else { 0.0 }
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    view: View,
+    log: Vec<LogLine>,
+}
+
+/// Handle to the simulation thread. Dropping it stops the thread.
+pub struct Runner {
+    commands: Option<Sender<Command>>,
+    shared: Arc<Mutex<Shared>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Runner {
+    /// Starts the simulation thread. `repaint` is called whenever there is
+    /// something new to show.
+    pub fn start(repaint: impl Fn() + Send + Sync + 'static) -> Runner {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(repaint);
+
+        let mut assembler = LogAssembler::default();
+        let log_shared = shared.clone();
+        let log_repaint = repaint.clone();
+        set_log_sink(move |importance, text| {
+            let lines = assembler.push(importance, text);
+            if !lines.is_empty() {
+                lock(&log_shared).log.extend(lines);
+                log_repaint();
+            }
+        });
+
+        let (tx, rx) = mpsc::channel();
+        let worker = Worker { shared: shared.clone(), repaint, sim: None, view: View::default(), files_open: false };
+        let thread = std::thread::Builder::new()
+            .name("smoldyn".into())
+            .spawn(move || worker.run(rx))
+            .expect("start the simulation thread");
+        Runner { commands: Some(tx), shared, thread: Some(thread) }
+    }
+
+    /// Sends a command to the simulation thread.
+    pub fn send(&self, command: Command) {
+        if let Some(tx) = &self.commands {
+            let _ = tx.send(command);
+        }
+    }
+
+    /// Returns the latest state of the simulation.
+    pub fn view(&self) -> View { lock(&self.shared).view.clone() }
+
+    /// Removes and returns the log lines written since the last call.
+    pub fn take_log(&self) -> Vec<LogLine> { std::mem::take(&mut lock(&self.shared).log) }
+}
+
+impl Drop for Runner {
+    fn drop(&mut self) {
+        self.commands = None; // the thread ends when the channel closes
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn lock(shared: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> { shared.lock().unwrap_or_else(|e| e.into_inner()) }
+
+struct Worker {
+    shared: Arc<Mutex<Shared>>,
+    repaint: Arc<dyn Fn() + Send + Sync>,
+    sim: Option<Sim>,
+    view: View,
+    files_open: bool,
+}
+
+impl Worker {
+    fn run(mut self, commands: Receiver<Command>) {
+        loop {
+            let running = self.view.status == Status::Running;
+            // wait for a command while idle; only check for one between frames while running
+            let command = if running {
+                match commands.try_recv() {
+                    Ok(c) => Some(c),
+                    Err(mpsc::TryRecvError::Empty) => None,
+                    Err(mpsc::TryRecvError::Disconnected) => break,
+                }
+            } else {
+                match commands.recv_timeout(Duration::from_secs(3600)) {
+                    Ok(c) => Some(c),
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            };
+            if let Some(command) = command {
+                self.handle(command);
+            }
+            if self.view.status == Status::Running {
+                self.run_frame();
+            }
+        }
+        self.sim = None; // free the simulation on this thread, which used it
+    }
+
+    fn handle(&mut self, command: Command) {
+        match command {
+            Command::Load(path) => self.load(path),
+            Command::Reset => {
+                if let Some(path) = self.view.path.clone() {
+                    self.load(path);
+                }
+            }
+            Command::Run => {
+                if self.view.status.can_step() {
+                    self.view.status = Status::Running;
+                    self.publish();
+                }
+            }
+            Command::Pause => {
+                if self.view.status == Status::Running {
+                    self.view.status = Status::Paused;
+                    self.publish();
+                }
+            }
+            Command::Step => {
+                if self.view.status.can_step() {
+                    self.view.status = Status::Paused;
+                    let start = Instant::now();
+                    self.step();
+                    self.view.steps_per_second = 1.0 / start.elapsed().as_secs_f64().max(1e-9);
+                    self.publish();
+                }
+            }
+        }
+    }
+
+    fn load(&mut self, path: PathBuf) {
+        self.sim = None; // frees the old simulation and closes its files first
+        self.files_open = false;
+        self.view = View { path: Some(path.clone()), status: Status::Loading, ..View::default() };
+        self.publish();
+        match Sim::load(&path) {
+            Ok(sim) => {
+                self.sim = Some(sim);
+                self.view.status = Status::Ready;
+            }
+            Err(message) => self.view.status = Status::Failed(message),
+        }
+        self.publish();
+    }
+
+    /// Runs time steps for one frame, then publishes.
+    fn run_frame(&mut self) {
+        let start = Instant::now();
+        let mut steps = 0u64;
+        while self.view.status == Status::Running && start.elapsed() < FRAME {
+            self.step();
+            steps += 1;
+        }
+        self.view.steps_per_second = steps as f64 / start.elapsed().as_secs_f64().max(1e-9);
+        self.publish();
+    }
+
+    /// Runs one time step and updates the status. At the end, or on failure,
+    /// the simulation is freed, which closes its output files; the view keeps
+    /// its last state.
+    fn step(&mut self) {
+        let Some(sim) = self.sim.as_mut() else { return };
+        if !self.files_open {
+            if let Err(message) = sim.open_output_files() {
+                self.fail(message);
+                return;
+            }
+            self.files_open = true;
+        }
+        match sim.step() {
+            StepResult::Continue => self.view.steps += 1,
+            StepResult::Finished(message) => {
+                self.view.steps += 1;
+                self.read_state();
+                self.view.status = Status::Finished(message);
+                self.sim = None;
+            }
+            StepResult::Failed(message) => self.fail(message),
+        }
+    }
+
+    fn fail(&mut self, message: String) {
+        self.read_state();
+        self.view.status = Status::Failed(message);
+        self.sim = None;
+    }
+
+    /// Copies the simulation's state into the view.
+    fn read_state(&mut self) {
+        let Some(sim) = self.sim.as_ref() else { return };
+        let times = sim.times();
+        self.view.start = times.start;
+        self.view.stop = times.stop;
+        self.view.dt = times.step;
+        self.view.time = times.now;
+        if self.view.dimension == 0 {
+            self.view.dimension = sim.dimension();
+            (self.view.low, self.view.high) = sim.boundaries();
+        }
+        self.view.species = sim.species().into_iter().map(|name| {
+            let n = sim.molecule_count(&name);
+            (name, n)
+        }).collect();
+    }
+
+    /// Sends the view to the window.
+    fn publish(&mut self) {
+        self.read_state();
+        {
+            let mut shared = lock(&self.shared);
+            shared.view = self.view.clone();
+            let excess = shared.log.len().saturating_sub(MAX_LOG_LINES);
+            shared.log.drain(..excess);
+        }
+        (self.repaint)();
+    }
+}

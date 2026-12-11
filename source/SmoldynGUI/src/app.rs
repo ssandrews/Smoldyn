@@ -1,0 +1,459 @@
+//! The main window.
+
+use crate::runner::{Command, MAX_LOG_LINES, Runner, Status, View};
+use crate::sim::LogLine;
+use egui::{Color32, Key, KeyboardShortcut, Modifiers, RichText};
+use elegance::{Accent, Badge, BadgeTone, Button, Card, Checkbox, ProgressBar, Theme, glyphs};
+use std::path::{Path, PathBuf};
+
+const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+const RESET: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::R);
+
+/// The configuration file's text, as shown in the window.
+struct ModelText {
+    path: PathBuf,
+    lines: Vec<String>,
+    error: Option<String>,
+}
+
+impl ModelText {
+    fn read(path: &Path) -> ModelText {
+        match std::fs::read_to_string(path) {
+            Ok(text) => ModelText { path: path.to_owned(), lines: text.lines().map(str::to_owned).collect(), error: None },
+            Err(e) => ModelText { path: path.to_owned(), lines: Vec::new(), error: Some(e.to_string()) },
+        }
+    }
+}
+
+/// The Smoldyn window: open a configuration file, run it, and watch its
+/// progress and log.
+pub struct SmoldynApp {
+    runner: Runner,
+    view: View,
+    log: Vec<LogLine>,
+    show_details: bool,
+    model: Option<ModelText>,
+    dark: bool,
+    title: String,
+    /// A line of the file to scroll to once, such as the line with an error.
+    scroll_to_line: Option<usize>,
+}
+
+impl SmoldynApp {
+    /// Creates the window's state, loading `file` if given.
+    pub fn new(ctx: &egui::Context, file: Option<PathBuf>) -> SmoldynApp {
+        let repaint_ctx = ctx.clone();
+        let mut app = SmoldynApp {
+            runner: Runner::start(move || repaint_ctx.request_repaint()),
+            view: View::default(),
+            log: Vec::new(),
+            show_details: false,
+            model: None,
+            dark: true,
+            title: String::new(),
+            scroll_to_line: None,
+        };
+        if let Some(file) = file {
+            app.open(file);
+        }
+        app
+    }
+
+    /// Loads a configuration file.
+    pub fn open(&mut self, path: PathBuf) {
+        self.model = Some(ModelText::read(&path));
+        self.log.clear();
+        self.runner.send(Command::Load(path));
+    }
+
+    /// Sends a command to the simulation, as the toolbar buttons do.
+    pub fn command(&mut self, command: Command) {
+        if matches!(command, Command::Reset) {
+            if let Some(model) = &self.model {
+                self.model = Some(ModelText::read(&model.path)); // show any edits
+            }
+            self.log.clear();
+        }
+        self.runner.send(command);
+    }
+
+    /// The latest simulation state shown in the window.
+    pub fn view(&self) -> &View { &self.view }
+
+    /// The log lines shown in the window, including hidden details.
+    pub fn log(&self) -> &[LogLine] { &self.log }
+
+    /// Takes new state from the simulation thread. `show` does this each frame.
+    pub fn refresh(&mut self) {
+        let view = self.runner.view();
+        if view.status != self.view.status {
+            self.scroll_to_line = self.error_line_in(&view.status);
+        }
+        self.view = view;
+        self.log.extend(self.runner.take_log());
+        let excess = self.log.len().saturating_sub(MAX_LOG_LINES);
+        self.log.drain(..excess);
+    }
+
+    /// The line of the shown file, counting from 1, that a failure is in.
+    fn error_line_in(&self, status: &Status) -> Option<usize> {
+        let (Status::Failed(message), Some(model)) = (status, &self.model) else { return None };
+        let line = error_line(message)?;
+        // the error may be in another file that this one reads
+        match message.lines().find_map(|l| l.trim().strip_prefix("file: ")) {
+            Some(file) if Path::new(file.trim()) != model.path => None,
+            _ => Some(line),
+        }
+    }
+
+    /// Draws the window.
+    pub fn show(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let theme = if self.dark { Theme::slate() } else { Theme::frost() };
+        theme.clone().install(&ctx);
+        self.refresh();
+        self.handle_input(&ctx);
+        self.update_title(&ctx);
+
+        let pal = &theme.palette;
+        egui::Panel::top("toolbar")
+            .frame(egui::Frame::NONE.fill(pal.card).inner_margin(egui::Margin::symmetric(10, 6)))
+            .show(ui, |ui| self.toolbar(ui, &theme));
+        egui::Panel::bottom("log")
+            .resizable(true)
+            .default_size(220.0)
+            .min_size(80.0)
+            .frame(egui::Frame::NONE.fill(pal.bg).inner_margin(egui::Margin::same(8)))
+            .show(ui, |ui| self.log_panel(ui, &theme));
+        egui::Panel::left("info")
+            .resizable(true)
+            .default_size(290.0)
+            .min_size(220.0)
+            .frame(egui::Frame::NONE.fill(pal.bg).inner_margin(egui::Margin::same(8)))
+            .show(ui, |ui| self.info_panel(ui, &theme));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(pal.bg).inner_margin(egui::Margin::same(8)))
+            .show(ui, |ui| self.model_panel(ui, &theme));
+    }
+
+    fn handle_input(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|i| i.consume_shortcut(&OPEN)) {
+            self.pick_file();
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&RESET)) && self.view.path.is_some() {
+            self.command(Command::Reset);
+        }
+        if !ctx.egui_wants_keyboard_input() {
+            if ctx.input(|i| i.key_pressed(Key::Space)) {
+                self.run_or_pause();
+            }
+            if ctx.input(|i| i.key_pressed(Key::ArrowRight)) && self.view.status.can_step() {
+                self.command(Command::Step);
+            }
+        }
+        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
+        if let Some(path) = dropped {
+            self.open(path);
+        }
+    }
+
+    fn update_title(&mut self, ctx: &egui::Context) {
+        let title = match self.view.path.as_deref().and_then(Path::file_name) {
+            Some(name) => format!("Smoldyn — {}", name.to_string_lossy()),
+            None => "Smoldyn".to_string(),
+        };
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+    }
+
+    fn pick_file(&mut self) {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Open a Smoldyn configuration file")
+            .add_filter("Smoldyn configuration", &["txt"])
+            .add_filter("All files", &["*"]);
+        if let Some(dir) = self.view.path.as_deref().and_then(Path::parent) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.pick_file() {
+            self.open(path);
+        }
+    }
+
+    fn run_or_pause(&mut self) {
+        match self.view.status {
+            Status::Running => self.command(Command::Pause),
+            ref s if s.can_step() => self.command(Command::Run),
+            _ => {}
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Smoldyn").strong().size(17.0).color(theme.palette.text));
+            ui.add_space(12.0);
+            if ui.add(Button::icon_text(glyphs::FOLDER_OPEN, "Open").outline()).on_hover_text("Open a configuration file (⌘O)").clicked() {
+                self.pick_file();
+            }
+            ui.add_space(8.0);
+
+            let status = self.view.status.clone();
+            let running = status == Status::Running;
+            let (glyph, label, accent) = if running { (glyphs::PAUSE, "Pause", Accent::Amber) } else { (glyphs::PLAY, "Run", Accent::Green) };
+            let mut run = Button::icon_text(glyph, label).accent(accent).min_width(84.0);
+            if !status.can_step() {
+                run = run.outline().enabled(false); // a filled accent looks clickable even when disabled
+            }
+            let run = ui.add(run);
+            if run.on_hover_text("Run or pause the simulation (Space)").clicked() {
+                self.run_or_pause();
+            }
+            let step = ui.add(Button::icon_text(glyphs::CHEVRON_RIGHT, "Step").outline().enabled(status.can_step()));
+            if step.on_hover_text("Run one time step (→)").clicked() {
+                self.command(Command::Step);
+            }
+            let reset = ui.add(Button::icon_text(glyphs::REFRESH, "Reset").outline().enabled(self.view.path.is_some()));
+            if reset.on_hover_text("Reload the file and start over (⌘R)").clicked() {
+                self.command(Command::Reset);
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let theme_label = if self.dark { "Light theme" } else { "Dark theme" };
+                if ui.add(Button::new(theme_label).outline()).clicked() {
+                    self.dark = !self.dark;
+                }
+                ui.add_space(8.0);
+                let (text, tone) = status_badge(&status);
+                ui.add(Badge::new(text, tone));
+            });
+        });
+    }
+
+    fn info_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let pal = &theme.palette;
+        let v = &self.view;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            Card::new().heading("Simulation").show(ui, |ui| {
+                if v.path.is_none() {
+                    ui.label(RichText::new("No file loaded").color(pal.text_muted));
+                    return;
+                }
+                if let Status::Failed(message) | Status::Finished(message) = &v.status {
+                    let color = if matches!(v.status, Status::Failed(_)) { pal.danger } else { pal.success };
+                    ui.label(RichText::new(message).color(color));
+                    ui.add_space(4.0);
+                }
+                if v.dimension == 0 {
+                    return; // nothing loaded to describe
+                }
+                ui.add(ProgressBar::new(v.progress()).accent(Accent::Blue));
+                ui.add_space(6.0);
+                egui::Grid::new("sim-info").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+                    row(ui, pal, "Time", format!("{} of {}", number(v.time), number(v.stop)));
+                    row(ui, pal, "Time step", number(v.dt));
+                    row(ui, pal, "Steps", v.steps.to_string());
+                    if v.status == Status::Running {
+                        row(ui, pal, "Speed", format!("{:.0} steps/s", v.steps_per_second));
+                    }
+                    row(ui, pal, "Dimensions", v.dimension.to_string());
+                    let size: Vec<String> = v.low.iter().zip(&v.high).map(|(l, h)| format!("{}–{}", number(*l), number(*h))).collect();
+                    row(ui, pal, "System", size.join(" × "));
+                });
+            });
+            if !v.species.is_empty() {
+                ui.add_space(8.0);
+                Card::new().heading("Molecules").show(ui, |ui| {
+                    egui::Grid::new("species").num_columns(2).spacing([16.0, 3.0]).striped(false).show(ui, |ui| {
+                        for (name, count) in &v.species {
+                            ui.label(RichText::new(name).color(pal.text));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(RichText::new(count.to_string()).monospace().color(pal.text));
+                            });
+                            ui.end_row();
+                        }
+                    });
+                });
+            }
+        });
+    }
+
+    fn model_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let pal = &theme.palette;
+        let scroll_to_line = self.scroll_to_line.take();
+        let error_line = self.error_line_in(&self.view.status);
+        let Some(model) = &self.model else {
+            ui.centered_and_justified(|ui| {
+                ui.label(RichText::new("Open a Smoldyn configuration file with Open (⌘O), or drop one on this window.").color(pal.text_muted).size(15.0));
+            });
+            return;
+        };
+        let name = model.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        Card::new().heading(name).show(ui, |ui| {
+            if let Some(error) = &model.error {
+                ui.label(RichText::new(format!("Cannot read the file: {error}")).color(pal.danger));
+                return;
+            }
+            ui.label(RichText::new(model.path.display().to_string()).color(pal.text_faint).small());
+            ui.add_space(4.0);
+            let row_height = ui.fonts_mut(|f| f.row_height(&code_font()));
+            let digits = model.lines.len().max(1).to_string().len();
+            let mut scroll = egui::ScrollArea::both().auto_shrink([false, false]);
+            if let Some(line) = scroll_to_line {
+                scroll = scroll.vertical_scroll_offset(line.saturating_sub(4) as f32 * row_height);
+            }
+            scroll.show_rows(ui, row_height, model.lines.len(), |ui, rows| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for i in rows {
+                    let job = highlight(i + 1, digits, &model.lines[i], theme);
+                    if error_line == Some(i + 1) {
+                        egui::Frame::NONE.fill(pal.danger.gamma_multiply(0.25)).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(job);
+                        });
+                    } else {
+                        ui.label(job);
+                    }
+                }
+            });
+        });
+    }
+
+    fn log_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let pal = &theme.palette;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Log").strong().color(pal.text));
+            ui.add_space(8.0);
+            ui.add(Checkbox::new(&mut self.show_details, "Show details"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(Button::new("Clear").outline()).clicked() {
+                    self.log.clear();
+                }
+            });
+        });
+        ui.add_space(4.0);
+        let shown: Vec<&LogLine> = self.log.iter().filter(|l| self.show_details || !l.is_detail()).collect();
+        let row_height = ui.fonts_mut(|f| f.row_height(&code_font()));
+        egui::Frame::NONE.fill(pal.card).corner_radius(6.0).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+            egui::ScrollArea::both()
+                .auto_shrink([false, false])
+                .stick_to_bottom(true)
+                .show_rows(ui, row_height, shown.len(), |ui, rows| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for line in &shown[rows] {
+                        let color = if line.is_error() {
+                            pal.danger
+                        } else if line.is_warning() {
+                            pal.warning
+                        } else if line.is_detail() {
+                            pal.text_faint
+                        } else {
+                            pal.text_muted
+                        };
+                        ui.label(RichText::new(&line.text).font(code_font()).color(color));
+                    }
+                });
+        });
+    }
+}
+
+impl eframe::App for SmoldynApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) { self.show(ui); }
+}
+
+fn status_badge(status: &Status) -> (&'static str, BadgeTone) {
+    match status {
+        Status::Empty => ("No file", BadgeTone::Neutral),
+        Status::Loading => ("Loading", BadgeTone::Info),
+        Status::Ready => ("Ready", BadgeTone::Info),
+        Status::Running => ("Running", BadgeTone::Ok),
+        Status::Paused => ("Paused", BadgeTone::Warning),
+        Status::Finished(_) => ("Finished", BadgeTone::Ok),
+        Status::Failed(_) => ("Error", BadgeTone::Danger),
+    }
+}
+
+fn row(ui: &mut egui::Ui, pal: &elegance::Palette, label: &str, value: String) {
+    ui.label(RichText::new(label).color(pal.text_muted));
+    ui.label(RichText::new(value).color(pal.text));
+    ui.end_row();
+}
+
+/// Formats a number compactly: up to 6 significant digits, no trailing zeros.
+pub fn number(x: f64) -> String {
+    if x == 0.0 || !x.is_finite() {
+        return format!("{x}");
+    }
+    let magnitude = x.abs().log10().floor() as i32;
+    if !(-4..6).contains(&magnitude) {
+        let s = format!("{x:.5e}");
+        let (mantissa, exponent) = s.split_once('e').unwrap_or((&s, "0"));
+        let mantissa = if mantissa.contains('.') { mantissa.trim_end_matches('0').trim_end_matches('.') } else { mantissa };
+        return format!("{mantissa}e{exponent}");
+    }
+    let decimals = (5 - magnitude).max(0) as usize;
+    let s = format!("{x:.decimals$}");
+    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
+}
+
+/// The font for configuration files and the log.
+fn code_font() -> egui::FontId { egui::FontId::monospace(13.0) }
+
+/// Finds the line number in a Smoldyn load error, such as "Error reading file
+/// in line 6".
+fn error_line(message: &str) -> Option<usize> {
+    let rest = &message[message.find("in line ")? + "in line ".len()..];
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok().filter(|&n| n > 0)
+}
+
+/// Lays out one configuration-file line after its line number: comments
+/// faint, the statement name in the accent color, and the rest as normal text.
+fn highlight(number: usize, digits: usize, line: &str, theme: &Theme) -> egui::text::LayoutJob {
+    let pal = &theme.palette;
+    let font = code_font();
+    let mut job = egui::text::LayoutJob::default();
+    let mut add = |text: &str, color: Color32| {
+        job.append(text, 0.0, egui::TextFormat { font_id: font.clone(), color, ..Default::default() });
+    };
+    add(&format!("{number:>digits$}   "), pal.text_faint);
+    let (code, comment) = match line.find('#') {
+        Some(i) => (&line[..i], &line[i..]),
+        None => (line, ""),
+    };
+    let indent = code.len() - code.trim_start().len();
+    let rest = code.trim_start();
+    let word_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    add(&code[..indent], pal.text);
+    add(&rest[..word_end], pal.blue);
+    add(&rest[word_end..], pal.text);
+    if !comment.is_empty() {
+        add(comment, pal.text_faint);
+    }
+    job
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{error_line, number};
+
+    #[test]
+    fn error_lines_are_found() {
+        assert_eq!(error_line("Error reading file in line 6\nline: difc Q 1"), Some(6));
+        assert_eq!(error_line("Error reading file in line 123"), Some(123));
+        assert_eq!(error_line("Simulation terminated during diffusion"), None);
+        assert_eq!(error_line("in line x"), None);
+    }
+
+    #[test]
+    fn numbers_are_compact() {
+        assert_eq!(number(0.0), "0");
+        assert_eq!(number(0.5), "0.5");
+        assert_eq!(number(100.0), "100");
+        assert_eq!(number(0.01), "0.01");
+        assert_eq!(number(12.3456789), "12.3457");
+        assert_eq!(number(1e-6), "1e-6");
+        assert_eq!(number(1.5e7), "1.5e7");
+        assert_eq!(number(-2.0), "-2");
+    }
+}
