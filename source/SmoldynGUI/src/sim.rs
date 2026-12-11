@@ -128,6 +128,26 @@ pub struct OutputFile {
     pub append: bool,
 }
 
+/// A model parameter that can be changed while the simulation runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ParamKind {
+    /// The diffusion coefficient of a species in solution.
+    Diffusion,
+    /// The rate constant of a reaction of the given order (0, 1 or 2).
+    Rate(u8),
+}
+
+/// A parameter's current value and its value in the configuration file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Param {
+    pub kind: ParamKind,
+    /// Species name for [`ParamKind::Diffusion`], reaction name for [`ParamKind::Rate`].
+    pub name: String,
+    pub value: f64,
+    /// The value when the file was loaded.
+    pub initial: f64,
+}
+
 /// What happened in one time step.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StepResult {
@@ -269,6 +289,63 @@ impl Sim {
             return vec![0; n];
         }
         counts[1..].iter().map(|&c| c as i64).collect()
+    }
+
+    /// Returns the parameters that can be changed while running: the
+    /// diffusion coefficient of each species in solution, and the rate of
+    /// each reaction that was given as a rate (not as a probability or
+    /// binding radius). `initial` is set to the current value.
+    pub fn parameters(&self) -> Vec<Param> {
+        let mut params = Vec::new();
+        for name in self.species() {
+            let Ok(c_name) = CString::new(name.as_str()) else { continue };
+            let mut difc = 0.0;
+            // SAFETY: self.ptr is a live simulation and c_name a species name.
+            let code = unsafe { ffi::smolGetSpeciesMobility(self.ptr, c_name.as_ptr(), ffi::MS_SOLN, &mut difc, std::ptr::null_mut(), std::ptr::null_mut()) };
+            if code >= ffi::EC_WARNING {
+                params.push(Param { kind: ParamKind::Diffusion, name, value: difc, initial: difc });
+            }
+        }
+        for order in 0..3 {
+            // SAFETY: self.ptr is a live simulation.
+            let n = unsafe { ffi::smolGetReactionCount(self.ptr, order) }.max(0);
+            for r in 0..n {
+                let mut buf = vec![0 as c_char; ffi::STRCHARLONG];
+                // SAFETY: buf is longer than any reaction name.
+                if unsafe { ffi::smolGetReactionName(self.ptr, order, r, buf.as_mut_ptr()) }.is_null() {
+                    continue;
+                }
+                let mut rate = -1.0;
+                // SAFETY: Smoldyn wrote a NUL-terminated reaction name in buf.
+                let code = unsafe { ffi::smolGetReactionRate(self.ptr, buf.as_ptr(), &mut rate) };
+                if code >= ffi::EC_WARNING && rate >= 0.0 {
+                    // SAFETY: as above.
+                    let name = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned();
+                    params.push(Param { kind: ParamKind::Rate(order as u8), name, value: rate, initial: rate });
+                }
+            }
+        }
+        params
+    }
+
+    /// Changes a parameter; it takes effect at the next time step.
+    pub fn set_parameter(&mut self, kind: ParamKind, name: &str, value: f64) -> Result<(), String> {
+        if !(value >= 0.0 && value.is_finite()) {
+            return Err(format!("{value} is not a valid value; it needs to be 0 or more."));
+        }
+        let c_name = CString::new(name).map_err(|_| "The name contains a NUL character.".to_string())?;
+        // SAFETY: self.ptr is a live simulation and c_name a NUL-terminated name.
+        let code = unsafe {
+            ffi::smolClearError();
+            match kind {
+                ParamKind::Diffusion => ffi::smolSetSpeciesMobility(self.ptr, c_name.as_ptr(), ffi::MS_SOLN, value, std::ptr::null_mut(), std::ptr::null_mut()),
+                ParamKind::Rate(_) => ffi::smolSetReactionRate(self.ptr, c_name.as_ptr(), value, 0),
+            }
+        };
+        if code < ffi::EC_WARNING {
+            return Err(last_error().unwrap_or_else(|| format!("Smoldyn could not change {name}.")));
+        }
+        Ok(())
     }
 
     /// Returns the species names, in Smoldyn's order.

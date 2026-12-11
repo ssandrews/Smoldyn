@@ -34,10 +34,12 @@ reaction r1 A -> B 1
 end_file
 ";
 
-fn window(file: Option<PathBuf>) -> Harness<'static, SmoldynApp> {
+fn window(file: Option<PathBuf>) -> Harness<'static, SmoldynApp> { window_sized(file, 780.0) }
+
+fn window_sized(file: Option<PathBuf>, height: f32) -> Harness<'static, SmoldynApp> {
     let app = SmoldynApp::new(&egui::Context::default(), None);
     let mut harness = Harness::builder()
-        .with_size(egui::vec2(1200.0, 780.0))
+        .with_size(egui::vec2(1200.0, height))
         .with_pixels_per_point(1.0)
         .with_step_dt(1.0 / 60.0) // real frame times, so two quick clicks are a double-click
         .build_ui_state(|ui, app: &mut SmoldynApp| app.show(ui), app);
@@ -47,6 +49,15 @@ fn window(file: Option<PathBuf>) -> Harness<'static, SmoldynApp> {
     if let Some(file) = file {
         harness.state_mut().open(file);
     }
+    harness.run_steps(2);
+    harness
+}
+
+/// A window whose settings are read from and saved to `settings`.
+fn window_with_settings(settings: PathBuf) -> Harness<'static, SmoldynApp> {
+    let mut harness = window(None);
+    let ctx = harness.ctx.clone();
+    drop(std::mem::replace(harness.state_mut(), SmoldynApp::with_settings_file(&ctx, None, settings)));
     harness.run_steps(2);
     harness
 }
@@ -379,4 +390,85 @@ fn dragging_turns_the_3d_view() {
     assert_eq!(after.pitch, before.pitch);
     assert_eq!(after.center, before.center, "turning doesn't move the center");
     screenshot(&mut harness, "view3d-turned");
+}
+
+#[test]
+fn settings_recent_files_examples_and_export() {
+    let _turn = turn();
+    let dir = std::env::temp_dir().join(format!("smoldyn-gui-ui-settings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = dir.join("settings.json");
+    let copies = dir.join("copies");
+    std::fs::write(&settings, format!("{{\"examples_copy\": {:?}}}", copies)).unwrap();
+
+    // an example opens as a copy, through the menus
+    let mut harness = window_with_settings(settings.clone());
+    harness.get_by_label("Examples").click();
+    harness.run_steps(2);
+    harness.get_by_label("S2_config").click();
+    harness.run_steps(2);
+    screenshot(&mut harness, "examples");
+    harness.get_by_role(egui::accesskit::Role::TextInput).click();
+    harness.run_steps(2);
+    harness.get_by_role(egui::accesskit::Role::TextInput).type_text("bireactA");
+    harness.run_steps(2);
+    screenshot(&mut harness, "examples-search");
+    harness.get_by_label("bireactAB.txt").click();
+    wait_for(&mut harness, "loading", |app| app.view().status == Status::Ready);
+    assert!(harness.query_by_label("S2_config").is_none(), "the dialog closes");
+    let copy = copies.join("S8_reactions/bireact/bireactAB.txt");
+    assert_eq!(harness.state().view().path.as_deref(), Some(copy.as_path()));
+    assert!(harness.state().log().iter().any(|l| l.text.starts_with("Opened a copy of the example")));
+
+    // run a little, then export the counts
+    harness.state_mut().command(Command::Step);
+    harness.run_steps(3);
+    harness.get_by_label("Replace").click(); // the copied example came with its old output file
+    wait_for(&mut harness, "a step", |app| app.view().steps == 1);
+    let csv = dir.join("counts.csv");
+    harness.state().export_counts(&csv).unwrap();
+    let text = std::fs::read_to_string(&csv).unwrap();
+    let rows: Vec<&str> = text.lines().collect();
+    assert!(rows[0].starts_with("time,As,Bs,Cs,"), "{}", rows[0]);
+    assert_eq!(rows.len(), 3, "a sample at the start and after the step: {text}");
+
+    // settings are saved as they change
+    harness.get_by_label("Light theme").click();
+    harness.run_steps(2);
+    let saved = smoldyn_gui::settings::Settings::load(&settings);
+    assert!(!saved.dark);
+    assert_eq!(saved.recent, vec![copy.clone()]);
+    drop(harness);
+
+    // and read by the next window, whose Recent menu reopens the file
+    let mut harness = window_with_settings(settings);
+    assert!(!harness.state().settings().dark);
+    harness.get_by_label("Recent").click();
+    harness.run_steps(2);
+    screenshot(&mut harness, "recent-menu");
+    harness.get_by_label("bireactAB.txt").click();
+    wait_for(&mut harness, "loading", |app| app.view().status == Status::Ready);
+    assert_eq!(harness.state().view().path.as_deref(), Some(copy.as_path()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parameters_card_shows_and_restores_changes() {
+    use smoldyn_gui::sim::ParamKind;
+    let _turn = turn();
+    let mut harness = window_sized(Some(model_file("params")), 1000.0);
+    wait_for(&mut harness, "loading", |app| app.view().status == Status::Ready);
+    harness.get_by_label("Parameters");
+    harness.get_by_label("Diffusion coefficients");
+    harness.get_by_label("Reaction rates");
+    harness.get_by_label("r1");
+    assert!(harness.query_by_label("Restore the file's values").is_none());
+
+    harness.state_mut().command(Command::SetParameter { kind: ParamKind::Rate(1), name: "r1".into(), value: 4.0 });
+    wait_for(&mut harness, "the change", |app| app.view().parameters.iter().any(|p| p.name == "r1" && p.value == 4.0));
+    screenshot(&mut harness, "parameters");
+    harness.get_by_label("Restore the file's values").click();
+    wait_for(&mut harness, "the restore", |app| app.view().parameters.iter().all(|p| p.value == p.initial));
+    assert!(harness.query_by_label("Restore the file's values").is_none());
 }

@@ -27,7 +27,15 @@ rebuild it.
 
 ## Using it
 
-- **Open** (⌘O) a configuration file, or drop one on the window.
+- **Open** (⌘O) a configuration file, or drop one on the window. **Recent**
+  lists the last ten files opened.
+- **Examples** browses and searches the models in Smoldyn's `examples`
+  folder. Choosing one copies its folder (its own files, not subfolders' or
+  files over 2 MB) to `Documents/Smoldyn Examples` and opens the copy, so the
+  example's output files don't change Smoldyn's source tree. A folder that was
+  copied before is reused, keeping any edits. The window looks for the
+  examples in `SMOLDYN_EXAMPLES`, then next to the program, then in the source
+  tree it was built from.
 - **Run/Pause** (Space) and **Step** (→) run the simulation; **Reset** (⌘R)
   rereads the file and starts over.
 - Output files named in the configuration file are written as they would be
@@ -42,6 +50,12 @@ rebuild it.
   move a 1D or 2D one), right-drag to move a 3D view, scroll to zoom, and
   double-click to return to the starting view. Above 300,000 molecules, an
   even sample is drawn.
+- The **Parameters** card has a slider for the diffusion coefficient of each
+  species in solution and the rate of each reaction that the file gives as a
+  rate. Changes take effect at the next time step, also while running, and are
+  noted in the log; changed parameters are highlighted. **Restore the file's
+  values** undoes them, as does Reset. Type in a slider's box for values
+  outside its range, which spans 100 times either way from the file's value.
 - The **Plot** tab plots the number of molecules of each species over time,
   in the species' colors (lightened or darkened if needed to show on the
   background). Click a name in the legend to hide its line, drag to move,
@@ -49,9 +63,13 @@ rebuild it.
   the count axis logarithmic. Counts are recorded every time step; on long
   runs, every other sample is dropped whenever there are 4,096, so the plot
   covers the whole run at evenly spaced times. The plot names the spacing.
+  **Export CSV** saves the counts as comma-separated values.
 - The **Model** tab shows the configuration file. Load errors switch to it and
   highlight the line that Smoldyn could not read.
 - The log shows Smoldyn's output; **Show details** adds its verbose output.
+- The theme, Show details, Log scale and recent files are saved between
+  sessions, in `settings.json` in the user's configuration folder
+  (`~/Library/Application Support/org.Smoldyn.Smoldyn-GUI` on macOS).
 
 ## Tests
 
@@ -75,6 +93,8 @@ relies on have their own C tests in `examples/S97_libsmoldyn`
 | `src/ffi.rs` | Declarations of the Libsmoldyn functions used |
 | `src/sim.rs` | `Sim`, a safe wrapper for one simulation, and Smoldyn's log |
 | `src/runner.rs` | The thread that owns the simulation and runs time steps |
+| `src/settings.rs` | Choices saved between sessions |
+| `src/examples.rs` | Finds, lists and copies Smoldyn's examples |
 | `src/history.rs` | Molecule counts over time, for the plot |
 | `src/scene.rs` | What the view draws: styles, surfaces and molecules |
 | `src/viewer.rs` | Draws the simulation and moves the camera |

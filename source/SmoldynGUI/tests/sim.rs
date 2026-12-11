@@ -326,3 +326,42 @@ fn lists_the_output_files() {
     );
     assert!(!results.exists(), "listing the files doesn't create them");
 }
+
+#[test]
+fn parameters_change_while_running() {
+    use smoldyn_gui::sim::{Param, ParamKind};
+    let _turn = turn();
+    // A turns into B only after the rate is raised from 0
+    let path = write_model("params", &MODEL.replace("reaction r1 A -> B 2", "reaction r1 A -> B 0\nreaction r2 A + B -> B 0.5"));
+    let runner = Runner::start(|| {});
+    runner.send(Command::Load(path));
+    let view = wait_for(&runner, "loading", |v| v.status == Status::Ready);
+    let p = |kind, name: &str, value| Param { kind, name: name.into(), value, initial: value };
+    assert_eq!(
+        view.parameters,
+        vec![p(ParamKind::Diffusion, "A", 1.0), p(ParamKind::Diffusion, "B", 1.0), p(ParamKind::Rate(1), "r1", 0.0), p(ParamKind::Rate(2), "r2", 0.5)]
+    );
+
+    for _ in 0..10 {
+        runner.send(Command::Step);
+    }
+    let view = wait_for(&runner, "ten steps", |v| v.steps == 10);
+    assert_eq!(view.species[1].1, 0, "no B while r1's rate is 0");
+
+    runner.send(Command::SetParameter { kind: ParamKind::Rate(1), name: "r1".into(), value: 50.0 });
+    runner.send(Command::SetParameter { kind: ParamKind::Diffusion, name: "A".into(), value: 0.0 });
+    runner.send(Command::SetParameter { kind: ParamKind::Diffusion, name: "nothing".into(), value: 1.0 });
+    runner.send(Command::Step);
+    let view = wait_for(&runner, "a step", |v| v.steps == 11);
+    // probability 1 - exp(-50 * 0.01) = 0.39 per A molecule
+    assert!((20..=60).contains(&view.species[1].1), "A reacts at the new rate: {:?}", view.species);
+    let r1 = view.parameters.iter().find(|p| p.name == "r1").unwrap();
+    assert_eq!((r1.value, r1.initial), (50.0, 0.0));
+    let log = runner.take_log();
+    assert!(log.iter().any(|l| l.text.starts_with("Changed the rate of reaction r1 to 50 at time 0.1")), "the change is logged");
+    assert!(log.iter().any(|l| l.text.starts_with("Could not change the diffusion coefficient of nothing") && l.is_warning()));
+
+    runner.send(Command::Reset);
+    let view = wait_for(&runner, "reset", |v| v.status == Status::Ready && v.steps == 0);
+    assert_eq!(view.parameters.iter().find(|p| p.name == "r1").unwrap().value, 0.0, "Reset returns to the file's values");
+}

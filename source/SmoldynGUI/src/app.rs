@@ -1,10 +1,12 @@
 //! The main window.
 
+use crate::examples::Category;
 use crate::runner::{Command, MAX_LOG_LINES, Runner, Status, View};
-use crate::sim::LogLine;
+use crate::settings::Settings;
+use crate::sim::{LogLine, ParamKind};
 use crate::viewer::{Viewer, color};
 use egui::{Color32, Key, KeyboardShortcut, Modifiers, RichText};
-use elegance::{Accent, Badge, BadgeTone, Button, Card, Checkbox, Modal, ProgressBar, SegmentedControl, SegmentedSize, Theme, glyphs};
+use elegance::{Accent, Badge, BadgeTone, Button, Card, Checkbox, Menu, MenuItem, Modal, ProgressBar, SegmentedControl, SegmentedSize, Theme, glyphs};
 use std::path::{Path, PathBuf};
 
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
@@ -37,22 +39,37 @@ struct ReplaceRequest {
     open: bool,
 }
 
+/// The state of the Examples dialog.
+#[derive(Default)]
+struct ExamplesBrowser {
+    open: bool,
+    /// The selected category's index.
+    category: usize,
+    search: String,
+}
+
 /// The Smoldyn window: open a configuration file, run it, and watch its
 /// progress and log.
 pub struct SmoldynApp {
     runner: Runner,
     view: View,
     log: Vec<LogLine>,
-    show_details: bool,
     model: Option<ModelText>,
-    dark: bool,
+    /// Theme, log and plot choices, and recent files.
+    settings: Settings,
+    /// Where settings are saved; `None` keeps them for this session only.
+    settings_path: Option<PathBuf>,
+    /// The settings as last saved, to save only changes.
+    saved_settings: Settings,
+    /// Smoldyn's examples folder and its models, found when the Examples menu is first opened.
+    examples: Option<Option<(PathBuf, Vec<Category>)>>,
+    /// The Examples dialog's state.
+    examples_browser: ExamplesBrowser,
     title: String,
     /// A line of the file to scroll to once, such as the line with an error.
     scroll_to_line: Option<usize>,
     /// The tab in the middle of the window: [`VIEW_TAB`], [`PLOT_TAB`] or [`MODEL_TAB`].
     tab: usize,
-    /// Whether the plot's count axis is logarithmic.
-    log_counts: bool,
     viewer: Viewer,
     /// The dialog that asks to replace existing output files, while it is open.
     replace: Option<ReplaceRequest>,
@@ -69,20 +86,31 @@ pub const PLOT_TAB: usize = 1;
 pub const MODEL_TAB: usize = 2;
 
 impl SmoldynApp {
-    /// Creates the window's state, loading `file` if given.
-    pub fn new(ctx: &egui::Context, file: Option<PathBuf>) -> SmoldynApp {
+    /// Creates the window's state, loading `file` if given. Settings start
+    /// at their defaults and aren't saved.
+    pub fn new(ctx: &egui::Context, file: Option<PathBuf>) -> SmoldynApp { SmoldynApp::build(ctx, file, None) }
+
+    /// As [`SmoldynApp::new`], with settings read from and saved to `settings_path`.
+    pub fn with_settings_file(ctx: &egui::Context, file: Option<PathBuf>, settings_path: PathBuf) -> SmoldynApp {
+        SmoldynApp::build(ctx, file, Some(settings_path))
+    }
+
+    fn build(ctx: &egui::Context, file: Option<PathBuf>, settings_path: Option<PathBuf>) -> SmoldynApp {
         let repaint_ctx = ctx.clone();
+        let settings = settings_path.as_deref().map(Settings::load).unwrap_or_default();
         let mut app = SmoldynApp {
             runner: Runner::start(move || repaint_ctx.request_repaint()),
             view: View::default(),
             log: Vec::new(),
-            show_details: false,
             model: None,
-            dark: true,
+            saved_settings: settings.clone(),
+            settings,
+            settings_path,
+            examples: None,
+            examples_browser: ExamplesBrowser::default(),
             title: String::new(),
             scroll_to_line: None,
             tab: VIEW_TAB,
-            log_counts: false,
             viewer: Viewer::default(),
             replace: None,
             replace_allowed: None,
@@ -97,6 +125,9 @@ impl SmoldynApp {
     pub fn open(&mut self, path: PathBuf) {
         self.replace = None;
         self.replace_allowed = None;
+        if path.is_file() {
+            self.settings.add_recent(&path);
+        }
         self.model = Some(ModelText::read(&path));
         self.log.clear();
         self.runner.send(Command::Load(path));
@@ -145,6 +176,33 @@ impl SmoldynApp {
         }
     }
 
+    /// The settings in use.
+    pub fn settings(&self) -> &Settings { &self.settings }
+
+    /// Opens a copy of an example model, made in the examples copy folder so
+    /// its output files don't go into Smoldyn's examples. `root` is the
+    /// examples folder that holds `model`.
+    pub fn open_example(&mut self, root: &Path, model: &Path) {
+        let Some(copies) = self.settings.examples_copy_folder() else {
+            self.note(7, "There is no folder to copy the example to.".into());
+            return;
+        };
+        match crate::examples::copy_example(root, model, &copies) {
+            Ok(copy) => {
+                self.open(copy.clone());
+                let folder = copy.parent().unwrap_or(&copies).display();
+                self.note(2, format!("Opened a copy of the example, in {folder}"));
+            }
+            Err(e) => self.note(7, format!("Could not copy the example to {}: {e}", copies.display())),
+        }
+    }
+
+    /// Saves the plot's molecule counts as comma-separated values.
+    pub fn export_counts(&self, path: &Path) -> std::io::Result<()> { std::fs::write(path, self.runner.history().to_csv()) }
+
+    /// Adds a line of the window's own to the log.
+    fn note(&mut self, importance: i32, text: String) { self.log.push(LogLine { importance, text }); }
+
     /// The latest simulation state shown in the window.
     pub fn view(&self) -> &View { &self.view }
 
@@ -191,7 +249,7 @@ impl SmoldynApp {
     /// Draws the window.
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let theme = if self.dark { Theme::slate() } else { Theme::frost() };
+        let theme = if self.settings.dark { Theme::slate() } else { Theme::frost() };
         theme.clone().install(&ctx);
         self.refresh();
         self.handle_input(&ctx);
@@ -229,6 +287,20 @@ impl SmoldynApp {
                 }
             });
         self.replace_files_dialog(&ctx, &theme);
+        self.examples_dialog(&ctx, &theme);
+        self.save_settings();
+    }
+
+    fn save_settings(&mut self) {
+        if self.settings == self.saved_settings {
+            return;
+        }
+        self.saved_settings = self.settings.clone();
+        if let Some(path) = &self.settings_path
+            && let Err(e) = self.settings.save(path)
+        {
+            self.note(6, format!("Could not save settings to {}: {e}", path.display()));
+        }
     }
 
     /// Asks whether to replace existing output files before running.
@@ -324,15 +396,19 @@ impl SmoldynApp {
         }
 
         ui.horizontal(|ui| {
-            ui.add(Checkbox::new(&mut self.log_counts, "Log scale"));
+            ui.add(Checkbox::new(&mut self.settings.log_counts, "Log scale"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(Button::icon_text(glyphs::DOWNLOAD, "Export CSV").outline()).on_hover_text("Save the counts as comma-separated values").clicked() {
+                    self.pick_export_file();
+                }
+                ui.add_space(8.0);
                 let every = if stride == 1 { "every time step".to_string() } else { format!("every {stride} time steps") };
                 ui.label(RichText::new(format!("Counts recorded {every}")).color(pal.text_faint).small());
             });
         });
         ui.add_space(4.0);
 
-        let log = self.log_counts;
+        let log = self.settings.log_counts;
         let colors = series_colors(&self.view, ui.visuals().extreme_bg_color, pal);
         let mut plot = egui_plot::Plot::new(("counts", load)) // a new plot, fitted afresh, for each load
             .include_y(0.0)
@@ -372,7 +448,7 @@ impl SmoldynApp {
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
-        if self.replace.is_some() {
+        if self.replace.is_some() || self.examples_browser.open {
             return; // the dialog has the keyboard
         }
         if ctx.input_mut(|i| i.consume_shortcut(&OPEN)) {
@@ -419,6 +495,127 @@ impl SmoldynApp {
         }
     }
 
+    fn pick_export_file(&mut self) {
+        let stem = self.view.path.as_deref().and_then(Path::file_stem).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "smoldyn".into());
+        let mut dialog = rfd::FileDialog::new().set_title("Export molecule counts").set_file_name(format!("{stem}_counts.csv")).add_filter("Comma-separated values", &["csv"]);
+        if let Some(dir) = self.view.path.as_deref().and_then(Path::parent) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.save_file() {
+            match self.export_counts(&path) {
+                Ok(()) => self.note(2, format!("Saved the molecule counts in {}", path.display())),
+                Err(e) => self.note(7, format!("Could not save {}: {e}", path.display())),
+            }
+        }
+    }
+
+    fn recent_menu(&mut self, ui: &mut egui::Ui) {
+        let mut chosen = None;
+        let mut clear = false;
+        let trigger = ui.add(Button::icon_text(glyphs::FILE_TEXT, "Recent").outline()).on_hover_text("Open a recent file");
+        Menu::new("recent").min_width(220.0).show_below(&trigger, |ui| {
+            if self.settings.recent.is_empty() {
+                ui.add(MenuItem::new("No recent files").enabled(false));
+            }
+            for path in &self.settings.recent {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let item = ui.add(MenuItem::new(name).enabled(path.is_file()));
+                if item.on_hover_text(path.display().to_string()).clicked() {
+                    chosen = Some(path.clone());
+                }
+            }
+            if !self.settings.recent.is_empty() {
+                ui.separator();
+                clear = ui.add(MenuItem::new("Clear the list")).clicked();
+            }
+        });
+        if clear {
+            self.settings.recent.clear();
+        }
+        if let Some(path) = chosen {
+            self.open(path);
+        }
+    }
+
+    /// The Examples dialog: a search box, the categories, and the chosen
+    /// category's models (or every model that matches the search).
+    fn examples_dialog(&mut self, ctx: &egui::Context, theme: &Theme) {
+        if !self.examples_browser.open {
+            return;
+        }
+        let pal = &theme.palette;
+        let examples = self.examples.get_or_insert_with(|| crate::examples::examples_folder().map(|root| {
+            let categories = crate::examples::scan(&root);
+            (root, categories)
+        }));
+        let browser = &mut self.examples_browser;
+        let mut chosen = None;
+        Modal::new("examples", &mut browser.open)
+            .heading("Examples")
+            .subtitle("Opens a copy of the example's folder, so its output files stay out of Smoldyn's examples.")
+            .max_width(760.0)
+            .show(ctx, |ui| {
+                let Some((root, categories)) = examples else {
+                    ui.label(RichText::new("Smoldyn's examples folder was not found. Set SMOLDYN_EXAMPLES to its location.").color(pal.text_muted));
+                    return;
+                };
+                ui.add(egui::TextEdit::singleline(&mut browser.search).hint_text("Search all examples").desired_width(f32::INFINITY));
+                ui.add_space(6.0);
+                let search = browser.search.trim().to_lowercase();
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(160.0);
+                        egui::ScrollArea::vertical().id_salt("categories").max_height(400.0).auto_shrink([false, false]).show(ui, |ui| {
+                            for (k, category) in categories.iter().enumerate() {
+                                if ui.selectable_label(search.is_empty() && browser.category == k, &category.name).clicked() {
+                                    browser.category = k;
+                                    browser.search.clear();
+                                }
+                            }
+                        });
+                    });
+                    ui.separator();
+                    egui::ScrollArea::vertical().id_salt("models").max_height(400.0).auto_shrink([false, false]).show(ui, |ui| ui.vertical(|ui| {
+                        let shown: Vec<&crate::examples::Category> = if search.is_empty() { categories.get(browser.category).into_iter().collect() } else { categories.iter().collect() };
+                        let matches = |model: &Path| search.is_empty() || model.strip_prefix(&*root).unwrap_or(model).to_string_lossy().to_lowercase().contains(&search);
+                        let mut any = false;
+                        for category in shown {
+                            let groups = std::iter::once((String::new(), &category.models)).chain(category.folders.iter().map(|(f, m)| (f.clone(), m)));
+                            for (folder, models) in groups {
+                                let models: Vec<&PathBuf> = models.iter().filter(|m| matches(m)).collect();
+                                if models.is_empty() {
+                                    continue;
+                                }
+                                any = true;
+                                let heading = match (search.is_empty(), folder.is_empty()) {
+                                    (true, _) => folder,
+                                    (false, true) => category.name.clone(),
+                                    (false, false) => format!("{} / {folder}", category.name),
+                                };
+                                if !heading.is_empty() {
+                                    ui.add_space(4.0);
+                                    ui.label(RichText::new(heading).color(pal.text_faint).small());
+                                }
+                                for model in models {
+                                    let name = model.file_name().unwrap_or_default().to_string_lossy();
+                                    if ui.selectable_label(false, name).on_hover_text(model.display().to_string()).clicked() {
+                                        chosen = Some((root.clone(), model.clone()));
+                                    }
+                                }
+                            }
+                        }
+                        if !any {
+                            ui.label(RichText::new("No examples match.").color(pal.text_muted));
+                        }
+                    }));
+                });
+            });
+        if let Some((root, model)) = chosen {
+            self.examples_browser.open = false;
+            self.open_example(&root, &model);
+        }
+    }
+
     fn run_or_pause(&mut self) {
         match self.view.status {
             Status::Running => self.command(Command::Pause),
@@ -433,6 +630,11 @@ impl SmoldynApp {
             ui.add_space(12.0);
             if ui.add(Button::icon_text(glyphs::FOLDER_OPEN, "Open").outline()).on_hover_text("Open a configuration file (⌘O)").clicked() {
                 self.pick_file();
+            }
+            self.recent_menu(ui);
+            let examples = ui.add(Button::icon_text(glyphs::FOLDER, "Examples").outline());
+            if examples.on_hover_text("Open a copy of one of Smoldyn's examples").clicked() {
+                self.examples_browser.open = true;
             }
             ui.add_space(8.0);
 
@@ -457,9 +659,9 @@ impl SmoldynApp {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let theme_label = if self.dark { "Light theme" } else { "Dark theme" };
+                let theme_label = if self.settings.dark { "Light theme" } else { "Dark theme" };
                 if ui.add(Button::new(theme_label).outline()).clicked() {
-                    self.dark = !self.dark;
+                    self.settings.dark = !self.settings.dark;
                 }
                 ui.add_space(8.0);
                 let (text, tone) = status_badge(&status);
@@ -469,9 +671,20 @@ impl SmoldynApp {
     }
 
     fn info_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            self.info_cards(ui, theme);
+            if !self.view.parameters.is_empty() {
+                ui.add_space(8.0);
+                self.parameters_card(ui, theme);
+            }
+        });
+    }
+
+    /// The Simulation and Molecules cards.
+    fn info_cards(&self, ui: &mut egui::Ui, theme: &Theme) {
         let pal = &theme.palette;
         let v = &self.view;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        {
             Card::new().heading("Simulation").show(ui, |ui| {
                 if v.path.is_none() {
                     ui.label(RichText::new("No file loaded").color(pal.text_muted));
@@ -523,7 +736,65 @@ impl SmoldynApp {
                     });
                 });
             }
+        }
+    }
+
+    /// Sliders for the diffusion coefficients and reaction rates. Changes
+    /// take effect at the next time step; Reset returns to the file's values.
+    fn parameters_card(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let pal = &theme.palette;
+        let mut changes = Vec::new();
+        let editable = self.view.status.can_step();
+        Card::new().heading("Parameters").show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            if !editable {
+                ui.label(RichText::new("Reset to change parameters.").color(pal.text_muted).small());
+            }
+            ui.add_enabled_ui(editable, |ui| {
+                let groups = [("Diffusion coefficients", true), ("Reaction rates", false)];
+                for (heading, diffusion) in groups {
+                    let params: Vec<_> = self.view.parameters.iter().filter(|p| (p.kind == ParamKind::Diffusion) == diffusion).collect();
+                    if params.is_empty() {
+                        continue;
+                    }
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(heading).color(pal.text_muted).small());
+                    for p in params {
+                        let changed = p.value != p.initial;
+                        let mut label = RichText::new(&p.name).color(if changed { pal.amber } else { pal.text });
+                        if changed {
+                            label = label.strong();
+                        }
+                        let tip = match p.kind {
+                            ParamKind::Diffusion => format!("Diffusion coefficient of {} in solution; {} in the file", p.name, number(p.initial)),
+                            ParamKind::Rate(order) => format!("Rate constant of reaction {}, order {order}; {} in the file", p.name, number(p.initial)),
+                        };
+                        ui.label(label).on_hover_text(&tip);
+                        let mut value = p.value;
+                        let range = if p.initial > 0.0 { p.initial / 100.0..=p.initial * 100.0 } else { 0.0..=1.0 };
+                        ui.spacing_mut().slider_width = (ui.available_width() - 80.0).max(60.0);
+                        let slider = egui::Slider::new(&mut value, range)
+                            .logarithmic(true)
+                            .clamping(egui::SliderClamping::Never)
+                            .custom_formatter(|v, _| number(v))
+                            .custom_parser(|text| text.trim().parse::<f64>().ok());
+                        if ui.add(slider).on_hover_text(&tip).changed() && value >= 0.0 && value.is_finite() {
+                            changes.push(Command::SetParameter { kind: p.kind, name: p.name.clone(), value });
+                        }
+                    }
+                }
+                let changed: Vec<_> = self.view.parameters.iter().filter(|p| p.value != p.initial).collect();
+                if !changed.is_empty() {
+                    ui.add_space(6.0);
+                    if ui.add(Button::new("Restore the file's values").outline()).clicked() {
+                        changes.extend(changed.into_iter().map(|p| Command::SetParameter { kind: p.kind, name: p.name.clone(), value: p.initial }));
+                    }
+                }
+            });
         });
+        for change in changes {
+            self.command(change);
+        }
     }
 
     fn model_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
@@ -572,7 +843,7 @@ impl SmoldynApp {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Log").strong().color(pal.text));
             ui.add_space(8.0);
-            ui.add(Checkbox::new(&mut self.show_details, "Show details"));
+            ui.add(Checkbox::new(&mut self.settings.show_details, "Show details"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add(Button::new("Clear").outline()).clicked() {
                     self.log.clear();
@@ -580,7 +851,7 @@ impl SmoldynApp {
             });
         });
         ui.add_space(4.0);
-        let shown: Vec<&LogLine> = self.log.iter().filter(|l| self.show_details || !l.is_detail()).collect();
+        let shown: Vec<&LogLine> = self.log.iter().filter(|l| self.settings.show_details || !l.is_detail()).collect();
         let row_height = ui.fonts_mut(|f| f.row_height(&code_font()));
         egui::Frame::NONE.fill(pal.card).corner_radius(6.0).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
             egui::ScrollArea::both()

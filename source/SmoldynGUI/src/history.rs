@@ -61,6 +61,27 @@ impl History {
         }
     }
 
+    /// The history as comma-separated values: a header row of "time" and
+    /// the species names, then one row per sample.
+    pub fn to_csv(&self) -> String {
+        let quote = |s: &str| if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() };
+        let mut out = String::from("time");
+        for name in &self.species {
+            out.push(',');
+            out.push_str(&quote(name));
+        }
+        out.push('\n');
+        for (k, t) in self.times.iter().enumerate() {
+            out.push_str(&t.to_string());
+            for series in &self.counts {
+                out.push(',');
+                out.push_str(&series[k].to_string());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
     /// Keeps every other sample, from the first, and doubles the stride.
     fn thin(&mut self) {
         fn keep_even(v: &mut Vec<f64>) {
@@ -101,6 +122,14 @@ mod tests {
         assert!(h.times.windows(2).all(|w| w[1] - w[0] == gap), "evenly spaced");
         assert!(*h.times.last().unwrap() > 100_000.0 - gap, "covers the run");
         assert_eq!(h.counts[0], h.times, "counts stay with their times");
+    }
+
+    #[test]
+    fn csv_has_a_header_and_a_row_per_sample() {
+        let mut h = History::new(1, vec!["A".into(), "B,2".into()]);
+        h.push(0.0, &[5, 0], names);
+        h.push(0.5, &[3, 2], names);
+        assert_eq!(h.to_csv(), "time,A,\"B,2\"\n0,5,0\n0.5,3,2\n");
     }
 
     #[test]

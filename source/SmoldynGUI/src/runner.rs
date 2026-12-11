@@ -6,7 +6,7 @@
 
 use crate::history::History;
 use crate::scene::{Molecules, Scene};
-use crate::sim::{LogAssembler, LogLine, MoleculeBuffer, OutputFile, Sim, StepResult, set_log_sink};
+use crate::sim::{LogAssembler, LogLine, MoleculeBuffer, OutputFile, Param, ParamKind, Sim, StepResult, set_log_sink};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -31,6 +31,8 @@ pub enum Command {
     Pause,
     /// Run exactly one time step, pausing first if running.
     Step,
+    /// Change a parameter from the next time step on.
+    SetParameter { kind: ParamKind, name: String, value: f64 },
 }
 
 /// The state of the simulation.
@@ -81,6 +83,9 @@ pub struct View {
     /// The files the simulation writes, read when the file is loaded. They
     /// are opened, and any existing ones replaced, at the first time step.
     pub output_files: Vec<OutputFile>,
+    /// The parameters that can be changed while running, read when the file
+    /// is loaded and updated as they are changed.
+    pub parameters: Vec<Param>,
     /// What the view draws, read when the file is loaded.
     pub scene: Option<Arc<Scene>>,
     /// The molecules at `time`.
@@ -191,27 +196,30 @@ impl Worker {
     fn run(mut self, commands: Receiver<Command>) {
         loop {
             let running = self.view.status == Status::Running;
-            // wait for a command while idle; only check for one between frames while running
-            let command = if running {
-                match commands.try_recv() {
-                    Ok(c) => Some(c),
-                    Err(mpsc::TryRecvError::Empty) => None,
-                    Err(mpsc::TryRecvError::Disconnected) => break,
+            // wait for a command while idle; while running, take all waiting commands between frames
+            if running {
+                loop {
+                    match commands.try_recv() {
+                        Ok(c) => self.handle(c),
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(mpsc::TryRecvError::Disconnected) => return self.stop(),
+                    }
                 }
             } else {
                 match commands.recv_timeout(Duration::from_secs(3600)) {
-                    Ok(c) => Some(c),
+                    Ok(c) => self.handle(c),
                     Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
-            };
-            if let Some(command) = command {
-                self.handle(command);
             }
             if self.view.status == Status::Running {
                 self.run_frame();
             }
         }
+        self.stop();
+    }
+
+    fn stop(&mut self) {
         self.sim = None; // free the simulation on this thread, which used it
     }
 
@@ -235,6 +243,7 @@ impl Worker {
                     self.publish();
                 }
             }
+            Command::SetParameter { kind, name, value } => self.set_parameter(kind, &name, value),
             Command::Step => {
                 if self.view.status.can_step() {
                     self.view.status = Status::Paused;
@@ -265,6 +274,25 @@ impl Worker {
                 self.view.status = Status::Failed(message);
             }
         }
+        self.publish();
+    }
+
+    fn set_parameter(&mut self, kind: ParamKind, name: &str, value: f64) {
+        let Some(sim) = self.sim.as_mut() else { return };
+        let what = match kind {
+            ParamKind::Diffusion => format!("diffusion coefficient of {name}"),
+            ParamKind::Rate(_) => format!("rate of reaction {name}"),
+        };
+        let line = match sim.set_parameter(kind, name, value) {
+            Ok(()) => {
+                if let Some(p) = self.view.parameters.iter_mut().find(|p| p.kind == kind && p.name == name) {
+                    p.value = value;
+                }
+                LogLine { importance: 2, text: format!("Changed the {what} to {} at time {}", crate::app::number(value), crate::app::number(sim.times().now)) }
+            }
+            Err(message) => LogLine { importance: 6, text: format!("Could not change the {what}: {message}") },
+        };
+        lock(&self.shared).log.push(line);
         self.publish();
     }
 
@@ -339,6 +367,7 @@ impl Worker {
             (self.view.low, self.view.high) = sim.boundaries();
             self.view.scene = Some(Arc::new(sim.scene()));
             self.view.output_files = sim.output_files();
+            self.view.parameters = sim.parameters();
         }
         let molecules = sim.molecules(&mut self.buffer);
         if let Some(scene) = &self.view.scene {

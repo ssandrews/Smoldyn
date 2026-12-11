@@ -25,5 +25,10 @@ fn main() -> eframe::Result {
             .with_drag_and_drop(true),
         ..Default::default()
     };
-    eframe::run_native("Smoldyn", options, Box::new(move |cc| Ok(Box::new(SmoldynApp::new(&cc.egui_ctx, file)))))
+    eframe::run_native("Smoldyn", options, Box::new(move |cc| {
+            Ok(Box::new(match smoldyn_gui::settings::Settings::default_path() {
+                Some(settings) => SmoldynApp::with_settings_file(&cc.egui_ctx, file, settings),
+                None => SmoldynApp::new(&cc.egui_ctx, file),
+            }))
+        }))
 }
