@@ -5036,6 +5036,11 @@ C/C++: \ttt{int smolGetMoleculeCount(simptr sim, char *species, enum MolecState 
 Python: \ttt{int getMoleculeCount(str species, MolecState state)}\\
 Returns the total number of molecules in the system that have species \ttt{species} (``all" is permitted) and state \ttt{state} (\ttt{MSall} is permitted). Any error is returned as the error code cast as an integer.
 
+\item[GetMoleculeCounts]
+\hfill \\
+C/C++: \ttt{enum ErrorCode smolGetMoleculeCounts(simptr sim, enum MolecState state, int *counts)}\\
+Counts the molecules of every species in state \ttt{state} (\ttt{MSall} is permitted) in a single pass through the molecule lists, which is faster than calling \ttt{smolGetMoleculeCount} for each species. \ttt{counts} needs to be allocated with at least \ttt{smolGetSpeciesCount}+1 values. On return, \ttt{counts[}$i$\ttt{]} is the number of molecules of species index $i$, for $i$ from 1 to \ttt{smolGetSpeciesCount}, and \ttt{counts[0]} is the total. Molecules on lattices are not counted.
+
 % ?? This function is redundant with SetMoleculeStyle, so I'd like to get rid of it.
 \item[SetMoleculeColor]
 \hfill \\

@@ -1384,6 +1384,37 @@ extern CSTRING int smolGetMoleculeCount(simptr sim,const char *species,enum Mole
 	return (int)Liberrorcode; }
 
 
+/* smolGetMoleculeCounts */
+extern CSTRING enum ErrorCode smolGetMoleculeCounts(simptr sim,enum MolecState state,int *counts) {
+	const char *funcname="smolGetMoleculeCounts";
+	molssptr mols;
+	moleculeptr *mlist;
+	int i,ll,m,nmol,nspecies;
+
+	LCHECK(sim,funcname,ECmissing,"missing sim");
+	LCHECK(counts,funcname,ECmissing,"missing counts");
+	LCHECK((state>=0 && state<MSMAX) || state==MSall,funcname,ECsyntax,"invalid state");
+	mols=sim->mols;
+	nspecies=mols?mols->nspecies:1;
+	for(i=0;i<nspecies;i++) counts[i]=0;
+	if(!mols || mols->condition==SCinit) return ECok;
+
+	for(ll=0;ll<mols->nlist;ll++) {						// live molecules, sorted or not yet sorted
+		mlist=mols->live[ll];
+		nmol=mols->nl[ll];
+		for(m=0;m<nmol;m++) {
+			i=mlist[m]->ident;
+			if(i>0 && i<nspecies && (state==MSall || mlist[m]->mstate==state)) counts[i]++; }}
+	mlist=mols->dead;													// resurrected molecules, not yet in live lists
+	for(m=mols->topd;m<mols->nd;m++) {
+		i=mlist[m]->ident;
+		if(i>0 && i<nspecies && (state==MSall || mlist[m]->mstate==state)) counts[i]++; }
+	for(i=1;i<nspecies;i++) counts[0]+=counts[i];
+	return ECok;
+ failure:
+	return Liberrorcode; }
+
+
 /* smolSetSpeciesSurfaceDrift */
 extern CSTRING enum ErrorCode smolSetSpeciesSurfaceDrift(simptr sim,const char *species,enum MolecState state,const char *surface,enum PanelShape panelshape,double *drift) {
 	const char *funcname="smolSetSpeciesSurfaceDrift";

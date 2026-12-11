@@ -129,6 +129,7 @@ enum ErrorCode smolAddSolutionMolecules(simptr sim,const char *species,int numbe
 enum ErrorCode smolAddCompartmentMolecules(simptr sim,const char *species,int number,const char *compartment);
 enum ErrorCode smolAddSurfaceMolecules(simptr sim,const char *species,enum MolecState state,int number,const char *surface,enum PanelShape panelshape,const char *panel,double *position);
 int            smolGetMoleculeCount(simptr sim,const char *species,enum MolecState state);
+enum ErrorCode smolGetMoleculeCounts(simptr sim,enum MolecState state,int *counts);
 enum ErrorCode smolSetMoleculeStyle(simptr sim,const char *species,enum MolecState state,double size,double *color);
 enum ErrorCode smolAddSpeciesGroup(simptr sim,const char *group,const char *species);
 enum ErrorCode smolSetSpeciesMobilityRule(simptr sim,const char *species,enum MolecState state,double difc,double *drift,double *difmatrix);

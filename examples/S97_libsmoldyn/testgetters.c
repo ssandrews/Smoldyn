@@ -1,7 +1,7 @@
 /* Tests the Libsmoldyn getter functions that let a client, such as a graphical
  user interface, read a simulation's state: dimension, times, boundaries,
  graphics settings, species and molecule styles, molecule positions, surface
- styles and panel geometry, output files, plus the non-variadic logging callback.
+ styles and panel geometry, molecule counts, output files, plus the non-variadic logging callback.
 
  The test writes its own configuration file, loads it, checks the values it
  reads back against the file, runs part of the simulation, and checks that
@@ -105,6 +105,24 @@ static void checkmolecules(simptr sim) {
 	free(idents);
 	free(states);
 	free(pos);
+	return; }
+
+
+/* Checks that smolGetMoleculeCounts agrees with smolGetMoleculeCount. */
+static void checkcounts(simptr sim) {
+	int counts[3]={-1,-1,-1};
+
+	CHECK(smolGetSpeciesCount(sim)==2);
+	CHECK(smolGetMoleculeCounts(sim,MSall,counts)==ECok);
+	CHECK(counts[1]==smolGetMoleculeCount(sim,"A",MSall));
+	CHECK(counts[2]==smolGetMoleculeCount(sim,"B",MSall));
+	CHECK(counts[0]==smolGetMoleculeCount(sim,"all",MSall) && counts[0]==counts[1]+counts[2]);
+	CHECK(smolGetMoleculeCounts(sim,MSsoln,counts)==ECok);
+	CHECK(counts[2]==smolGetMoleculeCount(sim,"B",MSsoln));
+	CHECK(smolGetMoleculeCounts(sim,MSfront,counts)==ECok);
+	CHECK(counts[0]==0 && counts[1]==0 && counts[2]==0);
+	CHECK(smolGetMoleculeCounts(sim,MSall,NULL)==ECmissing);
+	CHECK(smolGetMoleculeCounts(sim,(enum MolecState)99,counts)==ECsyntax);
 	return; }
 
 
@@ -212,6 +230,8 @@ static void testdefaults(void) {
 	CHECK(smolGetSpeciesCount(sim)==0);
 	CHECK(smolGetSurfaceCount(sim)==0);
 	CHECK(smolGetMolecules(sim,"all",MSall,NULL,NULL,NULL,0)==0);
+	{ int none[1]={-1};
+	CHECK(smolGetMoleculeCounts(sim,MSall,none)==ECok && none[0]==0); }
 
 	CHECK(smolGetOutputFileCount(sim)==0);
 	CHECK(smolSetOutputPath(sim,"results/")==ECok);
@@ -257,12 +277,14 @@ int main(void) {
 	if(sim) {
 		CHECK(capture.sawuserdata && capture.nmessages>0);
 		testloadedmodel(sim);
+		checkcounts(sim);
 
 		CHECK(smolRunSimUntil(sim,0.5)==ECok);
 		CHECK(smolGetSimTimes(sim,NULL,NULL,NULL,&tnow)==ECok);
 		CHECK(tnow>0.49 && tnow<0.51);
 		CHECK(smolGetMoleculeCount(sim,"B",MSall)>30);		// the reaction has converted some A
 		checkmolecules(sim);
+		checkcounts(sim);
 		smolFreeSim(sim); }
 
 	testdefaults();
