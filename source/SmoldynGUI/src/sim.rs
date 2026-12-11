@@ -7,7 +7,7 @@
 use crate::ffi;
 use crate::scene::{FaceStyle, MoleculeStyle, Method, Molecules, Panel, Scene, Shape, Surface};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -117,6 +117,17 @@ pub struct Times {
     pub now: f64,
 }
 
+/// A file that the simulation writes, from the configuration file's
+/// `output_files` or `append_files` statements.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputFile {
+    /// The path Smoldyn opens, with the configuration file's folder, any
+    /// `output_root`, and any suffix number.
+    pub path: PathBuf,
+    /// Whether the simulation adds to the file rather than replacing it.
+    pub append: bool,
+}
+
 /// What happened in one time step.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StepResult {
@@ -174,7 +185,8 @@ impl Sim {
     }
 
     /// Opens the output files that the configuration file names, replacing
-    /// any existing files, as the command-line program does before running.
+    /// any existing files. The command-line program asks first; the window
+    /// asks before calling this (see [`Sim::output_files`]).
     pub fn open_output_files(&mut self) -> Result<(), String> {
         // SAFETY: self.ptr is a live simulation.
         let code = unsafe {
@@ -222,6 +234,27 @@ impl Sim {
         // SAFETY: the arrays hold dim values each; types may be NULL.
         unsafe { ffi::smolGetBoundaries(self.ptr, low.as_mut_ptr(), high.as_mut_ptr(), std::ptr::null_mut()) };
         (low, high)
+    }
+
+    /// Returns the files the simulation writes, other than standard output
+    /// and standard error.
+    pub fn output_files(&self) -> Vec<OutputFile> {
+        // SAFETY: self.ptr is a live simulation.
+        let n = unsafe { ffi::smolGetOutputFileCount(self.ptr) }.max(0);
+        (0..n)
+            .filter_map(|i| {
+                let mut buf = vec![0 as c_char; ffi::STRCHARLONG];
+                let mut append: c_int = 0;
+                // SAFETY: buf has the STRCHARLONG characters that smolGetOutputFileInfo needs.
+                let code = unsafe { ffi::smolGetOutputFileInfo(self.ptr, i, buf.as_mut_ptr(), &mut append) };
+                if code < ffi::EC_WARNING {
+                    return None;
+                }
+                // SAFETY: Smoldyn wrote a NUL-terminated path.
+                let path = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned();
+                (path != "stdout" && path != "stderr").then(|| OutputFile { path: PathBuf::from(path), append: append != 0 })
+            })
+            .collect()
     }
 
     /// Returns the species names, in Smoldyn's order.

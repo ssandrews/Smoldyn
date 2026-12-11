@@ -31,7 +31,10 @@ rebuild it.
 - **Run/Pause** (Space) and **Step** (→) run the simulation; **Reset** (⌘R)
   rereads the file and starts over.
 - Output files named in the configuration file are written as they would be
-  from the command line, except that existing files are replaced without asking.
+  from the command line. If running would replace existing files, the window
+  lists them and asks first; files declared with `append_files` are added to,
+  so they aren't listed. After you agree, Reset doesn't ask again until you
+  open a file.
 - The **View** tab draws the simulation with the colors, sizes and surface
   styles from the configuration file, as Smoldyn's own graphics do: molecules
   are dots sized in pixels for `graphics opengl`, and spheres sized in system

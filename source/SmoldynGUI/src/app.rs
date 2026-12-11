@@ -4,7 +4,7 @@ use crate::runner::{Command, MAX_LOG_LINES, Runner, Status, View};
 use crate::sim::LogLine;
 use crate::viewer::{Viewer, color};
 use egui::{Color32, Key, KeyboardShortcut, Modifiers, RichText};
-use elegance::{Accent, Badge, BadgeTone, Button, Card, Checkbox, ProgressBar, SegmentedControl, SegmentedSize, Theme, glyphs};
+use elegance::{Accent, Badge, BadgeTone, Button, Card, Checkbox, Modal, ProgressBar, SegmentedControl, SegmentedSize, Theme, glyphs};
 use std::path::{Path, PathBuf};
 
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
@@ -26,6 +26,17 @@ impl ModelText {
     }
 }
 
+/// Most files listed by name in the replace-files dialog.
+const LISTED_FILES: usize = 8;
+
+/// A Run or Step that is waiting for permission to replace existing output files.
+struct ReplaceRequest {
+    command: Command,
+    files: Vec<PathBuf>,
+    /// Bound to the dialog; false once it is dismissed.
+    open: bool,
+}
+
 /// The Smoldyn window: open a configuration file, run it, and watch its
 /// progress and log.
 pub struct SmoldynApp {
@@ -41,6 +52,11 @@ pub struct SmoldynApp {
     /// The tab in the middle of the window: [`VIEW_TAB`] or [`MODEL_TAB`].
     tab: usize,
     viewer: Viewer,
+    /// The dialog that asks to replace existing output files, while it is open.
+    replace: Option<ReplaceRequest>,
+    /// The file whose output files the user has agreed to replace, so the
+    /// window doesn't ask again after a Reset.
+    replace_allowed: Option<PathBuf>,
 }
 
 /// The tab that shows the simulation.
@@ -63,6 +79,8 @@ impl SmoldynApp {
             scroll_to_line: None,
             tab: VIEW_TAB,
             viewer: Viewer::default(),
+            replace: None,
+            replace_allowed: None,
         };
         if let Some(file) = file {
             app.open(file);
@@ -72,13 +90,24 @@ impl SmoldynApp {
 
     /// Loads a configuration file.
     pub fn open(&mut self, path: PathBuf) {
+        self.replace = None;
+        self.replace_allowed = None;
         self.model = Some(ModelText::read(&path));
         self.log.clear();
         self.runner.send(Command::Load(path));
     }
 
-    /// Sends a command to the simulation, as the toolbar buttons do.
+    /// Sends a command to the simulation, as the toolbar buttons do. A Run or
+    /// Step that would replace existing output files opens a dialog instead,
+    /// and is sent only if the user agrees.
     pub fn command(&mut self, command: Command) {
+        if matches!(command, Command::Run | Command::Step) {
+            let files = self.files_to_replace();
+            if !files.is_empty() {
+                self.replace = Some(ReplaceRequest { command, files, open: true });
+                return;
+            }
+        }
         if matches!(command, Command::Reset) {
             if let Some(model) = &self.model {
                 self.model = Some(ModelText::read(&model.path)); // show any edits
@@ -86,6 +115,29 @@ impl SmoldynApp {
             self.log.clear();
         }
         self.runner.send(command);
+    }
+
+    /// The existing files that running now would replace, unless the user has
+    /// already agreed to replace this model's files. Files are only replaced
+    /// at the first time step.
+    fn files_to_replace(&self) -> Vec<PathBuf> {
+        if self.view.status != Status::Ready || self.view.steps > 0 || self.replace_allowed.is_some() && self.replace_allowed == self.view.path {
+            return Vec::new();
+        }
+        self.view.output_files.iter().filter(|f| !f.append && f.path.is_file()).map(|f| f.path.clone()).collect()
+    }
+
+    /// The existing output files the open dialog asks to replace, if it is open.
+    pub fn replace_dialog(&self) -> Option<&[PathBuf]> { self.replace.as_ref().map(|r| r.files.as_slice()) }
+
+    /// Answers the replace-files dialog, as its buttons do: replaces the files
+    /// and runs, or cancels.
+    pub fn answer_replace(&mut self, replace: bool) {
+        let Some(request) = self.replace.take() else { return };
+        if replace {
+            self.replace_allowed = self.view.path.clone();
+            self.runner.send(request.command);
+        }
     }
 
     /// The latest simulation state shown in the window.
@@ -167,6 +219,53 @@ impl SmoldynApp {
                     self.model_panel(ui, &theme);
                 }
             });
+        self.replace_files_dialog(&ctx, &theme);
+    }
+
+    /// Asks whether to replace existing output files before running.
+    fn replace_files_dialog(&mut self, ctx: &egui::Context, theme: &Theme) {
+        let Some(request) = self.replace.as_mut() else { return };
+        let pal = &theme.palette;
+        let folder = self.view.path.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+        let model = self.view.path.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let count = request.files.len();
+        let heading = if count == 1 { "Replace an existing output file?".to_string() } else { format!("Replace {count} existing output files?") };
+        let files = request.files.clone();
+        let mut answer = None;
+        Modal::new("replace-files", &mut request.open)
+            .heading(heading)
+            .header_icon("!")
+            .header_accent(Accent::Amber)
+            .max_width(480.0)
+            .footer(|ui| {
+                if ui.add(Button::new("Replace").accent(Accent::Red)).clicked() {
+                    answer = Some(true);
+                }
+                if ui.add(Button::new("Cancel").outline()).clicked() {
+                    answer = Some(false);
+                }
+            })
+            .show(ctx, |ui| {
+                let these = if count == 1 { "this file, which already exists" } else { "these files, which already exist" };
+                ui.label(RichText::new(format!("Running {model} will replace {these}:")).color(pal.text));
+                ui.add_space(6.0);
+                for file in files.iter().take(LISTED_FILES) {
+                    // name files by their place in the model's folder, where most are
+                    let shown = folder.as_deref().and_then(|d| file.strip_prefix(d).ok()).unwrap_or(file);
+                    ui.label(RichText::new(shown.display().to_string()).font(code_font()).color(pal.text))
+                        .on_hover_text(file.display().to_string());
+                }
+                if count > LISTED_FILES {
+                    ui.label(RichText::new(format!("and {} more", count - LISTED_FILES)).color(pal.text_muted));
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new("You won't be asked again for this model until you open a file.").color(pal.text_muted).small());
+            });
+        match answer {
+            Some(replace) => self.answer_replace(replace),
+            None if !request.open => self.replace = None, // closed with Esc, ×, or the backdrop
+            None => {}
+        }
     }
 
     fn view_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
@@ -186,6 +285,9 @@ impl SmoldynApp {
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
+        if self.replace.is_some() {
+            return; // the dialog has the keyboard
+        }
         if ctx.input_mut(|i| i.consume_shortcut(&OPEN)) {
             self.pick_file();
         }

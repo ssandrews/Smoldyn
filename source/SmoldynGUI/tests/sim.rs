@@ -291,3 +291,22 @@ fn reads_the_scene_and_molecules() {
     // the buffer is reused: a second read gives the same result
     assert_eq!(sim.molecules(&mut buffer), molecules);
 }
+
+#[test]
+fn lists_the_output_files() {
+    let _turn = turn();
+    let text = MODEL.replace(
+        "output_files counts.txt\n",
+        "output_root results/\noutput_files counts.txt stack.txt stdout\nappend_files history.txt\noutput_file_number stack.txt 2\n",
+    );
+    let path = write_model("outputs", &text);
+    let sim = Sim::load(&path).expect("load");
+    let results = path.parent().unwrap().join("results");
+    let files: Vec<(PathBuf, bool)> = sim.output_files().into_iter().map(|f| (f.path, f.append)).collect();
+    assert_eq!(
+        files,
+        vec![(results.join("counts.txt"), false), (results.join("stack_002.txt"), false), (results.join("history.txt"), true)],
+        "standard output is not a file"
+    );
+    assert!(!results.exists(), "listing the files doesn't create them");
+}

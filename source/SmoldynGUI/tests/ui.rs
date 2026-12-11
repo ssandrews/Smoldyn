@@ -127,6 +127,69 @@ fn open_run_to_the_end_and_reset() {
 }
 
 #[test]
+fn asks_before_replacing_output_files() {
+    let _turn = turn();
+    let path = model_file("replace");
+    let text = MODEL.replace("end_file", "output_files counts.txt notyet.txt\nappend_files log.txt\ncmd a molcount counts.txt\nend_file");
+    std::fs::write(&path, text).unwrap();
+    let folder = path.parent().unwrap().to_path_buf();
+    let _ = std::fs::remove_file(folder.join("notyet.txt"));
+    std::fs::write(folder.join("counts.txt"), "precious\n").unwrap();
+    std::fs::write(folder.join("log.txt"), "kept\n").unwrap(); // appended to, so not asked about
+    let mut harness = window(Some(path.clone()));
+    wait_for(&mut harness, "loading", |app| app.view().status == Status::Ready);
+
+    // Cancel leaves the file alone and doesn't run
+    harness.get_by_label("Run").click();
+    harness.run_steps(3);
+    assert_eq!(harness.state().replace_dialog(), Some(&[folder.join("counts.txt")][..]));
+    assert!(harness.query_all_by_label("Replace an existing output file?").next().is_some(), "the dialog's heading");
+    harness.get_by_label("counts.txt");
+    screenshot(&mut harness, "replace");
+    // the dialog has the keyboard: Space presses its close button, which cancels
+    harness.key_press(egui::Key::Space);
+    harness.run_steps(3);
+    assert!(harness.state().replace_dialog().is_none());
+    assert_eq!(harness.state().view().status, Status::Ready);
+    harness.get_by_label("Run").click();
+    harness.run_steps(3);
+    assert!(harness.state().replace_dialog().is_some());
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(3);
+    assert!(harness.state().replace_dialog().is_none());
+    std::thread::sleep(Duration::from_millis(200));
+    harness.run_steps(2);
+    assert_eq!(harness.state().view().status, Status::Ready);
+    assert_eq!(std::fs::read_to_string(folder.join("counts.txt")).unwrap(), "precious\n");
+
+    // Replace runs, and replaces the file
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(3);
+    assert!(harness.state().replace_dialog().is_some(), "Step asks too");
+    harness.get_by_label("Replace").click();
+    wait_for(&mut harness, "a step", |app| app.view().steps == 1);
+    assert!(harness.state().replace_dialog().is_none());
+    harness.state_mut().command(Command::Run);
+    wait_for(&mut harness, "the end", |app| matches!(app.view().status, Status::Finished(_)));
+    let counts = std::fs::read_to_string(folder.join("counts.txt")).unwrap();
+    assert!(counts.starts_with("2 "), "replaced by the count at the end: {counts}");
+    assert!(std::fs::read_to_string(folder.join("log.txt")).unwrap().starts_with("kept\n"));
+
+    // not asked again for the same model after Reset, but asked again after opening it
+    harness.state_mut().command(Command::Reset);
+    wait_for(&mut harness, "reset", |app| app.view().status == Status::Ready && app.view().steps == 0);
+    harness.state_mut().command(Command::Step);
+    wait_for(&mut harness, "a step", |app| app.view().steps == 1);
+    assert!(harness.state().replace_dialog().is_none());
+    harness.state_mut().open(path);
+    wait_for(&mut harness, "loading", |app| app.view().status == Status::Ready && app.view().steps == 0);
+    harness.state_mut().command(Command::Run);
+    assert!(harness.state().replace_dialog().is_some());
+    harness.state_mut().answer_replace(false);
+    assert!(harness.state().replace_dialog().is_none());
+}
+
+#[test]
 fn space_runs_and_pauses() {
     let _turn = turn();
     let path = model_file("space");

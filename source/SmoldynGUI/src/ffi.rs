@@ -75,6 +75,8 @@ unsafe extern "C" {
     pub fn smolFreeSim(sim: SimPtr) -> c_int;
     pub fn smolRunTimeStep(sim: SimPtr) -> c_int;
     pub fn smolOpenOutputFiles(sim: SimPtr, overwrite: c_int) -> c_int;
+    pub fn smolGetOutputFileCount(sim: SimPtr) -> c_int;
+    pub fn smolGetOutputFileInfo(sim: SimPtr, fileindex: c_int, path: *mut c_char, append: *mut c_int) -> c_int;
 
     pub fn smolGetDimension(sim: SimPtr) -> c_int;
     pub fn smolGetSimTimes(

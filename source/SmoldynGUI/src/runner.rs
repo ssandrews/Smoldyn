@@ -5,7 +5,7 @@
 //! Smoldyn's log lines about 30 times a second.
 
 use crate::scene::{Molecules, Scene};
-use crate::sim::{LogAssembler, LogLine, MoleculeBuffer, Sim, StepResult, set_log_sink};
+use crate::sim::{LogAssembler, LogLine, MoleculeBuffer, OutputFile, Sim, StepResult, set_log_sink};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -77,6 +77,9 @@ pub struct View {
     /// The state most molecules of each species are in, as an index into
     /// [`crate::scene::STATES`].
     pub usual_states: Vec<u8>,
+    /// The files the simulation writes, read when the file is loaded. They
+    /// are opened, and any existing ones replaced, at the first time step.
+    pub output_files: Vec<OutputFile>,
     /// What the view draws, read when the file is loaded.
     pub scene: Option<Arc<Scene>>,
     /// The molecules at `time`.
@@ -301,6 +304,7 @@ impl Worker {
             self.view.dimension = sim.dimension();
             (self.view.low, self.view.high) = sim.boundaries();
             self.view.scene = Some(Arc::new(sim.scene()));
+            self.view.output_files = sim.output_files();
         }
         let molecules = sim.molecules(&mut self.buffer);
         if let Some(scene) = &self.view.scene {
