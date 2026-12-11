@@ -36,6 +36,7 @@ double         smolGetVersion(void);
 /*********************************** Errors ***********************************/
 
 void           smolSetLogging(const char *logfile,void (*logFunction)(simptr,int,const char*,...));
+void           smolSetLogCallback(void (*logFunction)(simptr sim,int importance,const char *message,void *userdata),void *userdata);
 void           smolSetThrowing(int corethreshold,int libthreshold);
 void           smolSetError(const char *errorfunction,enum ErrorCode errorcode,const char *errorstring,const char *flags);
 void           smolSetErrorNT(const char *errorfunction,enum ErrorCode errorcode,const char *errorstring);
@@ -73,6 +74,9 @@ enum ErrorCode smolSetRandomSeed(simptr sim,long int seed);
 enum ErrorCode smolSetPartitions(simptr sim,const char *method,double value);
 enum ErrorCode smolSetVariable(simptr sim,const char *name,double value);
 enum ErrorCode smolGetVariable(simptr sim,const char *name,double *value);
+int            smolGetDimension(simptr sim);
+enum ErrorCode smolGetSimTimes(simptr sim,double *timestart,double *timestop,double *timestep,double *timenow);
+enum ErrorCode smolGetBoundaries(simptr sim,double *lowbounds,double *highbounds,char *types);
 
 /********************************** Graphics **********************************/
 
@@ -84,6 +88,9 @@ enum ErrorCode smolSetFrameStyle(simptr sim,double thickness,double *color);
 enum ErrorCode smolSetGridStyle(simptr sim,double thickness,double *color);
 enum ErrorCode smolSetTextStyle(simptr sim,double *color);
 enum ErrorCode smolAddTextDisplay(simptr sim,char *item);
+enum ErrorCode smolGetGraphicsParams(simptr sim,char *method,int *timesteps,int *delay);
+enum ErrorCode smolGetBackgroundStyle(simptr sim,double *color);
+enum ErrorCode smolGetFrameStyle(simptr sim,double *thickness,double *color);
 
 /***************************** Runtime commands *******************************/
 
@@ -126,6 +133,9 @@ enum ErrorCode smolSetSpeciesMobilityRule(simptr sim,const char *species,enum Mo
 enum ErrorCode smolSetSpeciesSurfaceDriftRule(simptr sim,const char *species,enum MolecState state,const char *surface,enum PanelShape panelshape,double *drift);
 enum ErrorCode smolSetMolListRule(simptr sim,const char *species,enum MolecState state,const char *mollist);
 enum ErrorCode smolSetMoleculeStyleRule(simptr sim,const char *species,enum MolecState state,double size,double *color);
+int            smolGetSpeciesCount(simptr sim);
+enum ErrorCode smolGetMoleculeStyle(simptr sim,const char *species,enum MolecState state,double *size,double *color);
+int            smolGetMolecules(simptr sim,const char *species,enum MolecState state,int *speciesindices,enum MolecState *states,double *positions,int maxmolecules);
 
 /********************************** Surfaces **********************************/
 
@@ -149,6 +159,10 @@ enum ErrorCode smolSetSurfaceSimParams(simptr sim,const char *parameter,double v
 enum ErrorCode smolSetSurfaceNeighborAction(simptr sim,const char *surface,int hop);
 enum ErrorCode smolAddPanelNeighbor(simptr sim,const char *surface1,const char *panel1,const char *surface2,const char *panel2,int reciprocal);
 enum ErrorCode smolSetSurfaceStyle(simptr sim,const char *surface,enum PanelFace face,enum DrawMode mode,double thickness,double *color,int stipplefactor,int stipplepattern,double shininess);
+int            smolGetSurfaceCount(simptr sim);
+enum ErrorCode smolGetSurfaceStyle(simptr sim,const char *surface,enum PanelFace face,enum DrawMode *mode,double *thickness,double *color);
+int            smolGetPanelCount(simptr sim,const char *surface,enum PanelShape panelshape);
+int            smolGetPanelParams(simptr sim,const char *surface,enum PanelShape panelshape,int panelindex,double *points,double *front);
 
 /********************************* Compartments *******************************/
 

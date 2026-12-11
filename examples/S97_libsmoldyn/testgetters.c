@@ -1,0 +1,260 @@
+/* Tests the Libsmoldyn getter functions that let a client, such as a graphical
+ user interface, read a simulation's state: dimension, times, boundaries,
+ graphics settings, species and molecule styles, molecule positions, surface
+ styles and panel geometry, plus the non-variadic logging callback.
+
+ The test writes its own configuration file, loads it, checks the values it
+ reads back against the file, runs part of the simulation, and checks that
+ molecule lists stay consistent with smolGetMoleculeCount. It returns 0 if all
+ checks pass and 1 otherwise. */
+
+#include <libsmoldyn.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int Failures=0;
+
+#define CHECK(cond) do { if(!(cond)) { fprintf(stderr,"FAILED line %d: %s\n",__LINE__,#cond); Failures++; }} while(0)
+#define CLOSE(a,b) (fabs((a)-(b))<1e-9)
+
+static const char *ModelText=
+	"dim 3\n"
+	"boundaries 0 0 10 r\n"
+	"boundaries 1 0 10 r\n"
+	"boundaries 2 0 10 p\n"
+	"species A B\n"
+	"difc A 1\n"
+	"difc B 1\n"
+	"color A 1 0 0\n"
+	"color B 0 0 1\n"
+	"display_size A 3\n"
+	"display_size B 2\n"
+	"time_start 0\n"
+	"time_stop 1\n"
+	"time_step 0.01\n"
+	"random_seed 1\n"
+	"graphics opengl_good\n"
+	"graphic_iter 5\n"
+	"background_color 0 0 0\n"
+	"frame_thickness 3\n"
+	"start_surface membrane\n"
+	"action both all reflect\n"
+	"color front 0 1 0 0.5\n"
+	"color back 1 1 0 1\n"
+	"thickness 2\n"
+	"polygon front f\n"
+	"polygon back e\n"
+	"panel sphere 5 5 5 3 20 15 s1\n"
+	"panel rect +0 0 0 0 10 10 r1\n"
+	"end_surface\n"
+	"mol 50 A 5 5 5\n"
+	"mol 30 B u u u\n"
+	"reaction r1 A -> B 1\n"
+	"end_file\n";
+
+struct LogCapture {
+	int nmessages;
+	int sawuserdata;
+	};
+
+static void logcallback(simptr sim,int importance,const char *message,void *userdata) {
+	struct LogCapture *capture=(struct LogCapture*)userdata;
+	(void)sim;
+	(void)importance;
+	if(!capture) return;
+	capture->sawuserdata=1;
+	if(message && message[0]) capture->nmessages++;
+	return; }
+
+
+/* Checks that the molecule list from smolGetMolecules agrees with
+ smolGetMoleculeCount, and that the positions are real: every A starts at the
+ center of the reflective sphere, so it stays within the sphere's radius.  B
+ molecules are only checked for finite positions, because Smoldyn ignores
+ boundary types when a model has surfaces, so B outside the sphere can leave
+ the box. */
+static void checkmolecules(simptr sim) {
+	int total,n,m,d,nA,nB,*idents;
+	enum MolecState *states;
+	double *pos,r2;
+
+	total=smolGetMolecules(sim,"all",MSall,NULL,NULL,NULL,0);
+	CHECK(total==smolGetMoleculeCount(sim,"all",MSall));
+	CHECK(smolGetMolecules(sim,"A",MSall,NULL,NULL,NULL,0)==smolGetMoleculeCount(sim,"A",MSall));
+	CHECK(smolGetMolecules(sim,"B",MSsoln,NULL,NULL,NULL,0)==smolGetMoleculeCount(sim,"B",MSsoln));
+
+	idents=(int*)calloc(total+1,sizeof(int));
+	states=(enum MolecState*)calloc(total+1,sizeof(enum MolecState));
+	pos=(double*)calloc(3*(total+1),sizeof(double));
+	n=smolGetMolecules(sim,"all",MSall,idents,states,pos,total);
+	CHECK(n==total);
+	nA=nB=0;
+	for(m=0;m<n;m++) {
+		CHECK(states[m]==MSsoln);
+		for(d=0;d<3;d++) CHECK(isfinite(pos[3*m+d]));
+		if(idents[m]==smolGetSpeciesIndex(sim,"A")) {
+			nA++;
+			r2=0;
+			for(d=0;d<3;d++) r2+=(pos[3*m+d]-5)*(pos[3*m+d]-5);
+			CHECK(r2<=3.0*3.0+1e-9); }
+		else if(idents[m]==smolGetSpeciesIndex(sim,"B")) nB++; }
+	CHECK(nA==smolGetMoleculeCount(sim,"A",MSall));
+	CHECK(nB==smolGetMoleculeCount(sim,"B",MSall));
+	free(idents);
+	free(states);
+	free(pos);
+	return; }
+
+
+static void testloadedmodel(simptr sim) {
+	double t0,t1,dt,tnow,low[3],high[3],color[4],size,thickness,points[24],front[3],pos[3*11];
+	char types[6],method[STRCHAR];
+	int steps,delay,idents[11],n,m;
+	enum DrawMode mode;
+
+	CHECK(smolGetDimension(sim)==3);
+
+	CHECK(smolGetSimTimes(sim,&t0,&t1,&dt,&tnow)==ECok);
+	CHECK(CLOSE(t0,0) && CLOSE(t1,1) && CLOSE(dt,0.01) && CLOSE(tnow,0));
+	CHECK(smolGetSimTimes(sim,NULL,NULL,NULL,NULL)==ECok);
+
+	CHECK(smolGetBoundaries(sim,low,high,types)==ECok);
+	CHECK(CLOSE(low[0],0) && CLOSE(high[0],10) && CLOSE(low[2],0) && CLOSE(high[2],10));
+	CHECK(types[0]=='r' && types[1]=='r' && types[2]=='r' && types[3]=='r');
+	CHECK(types[4]=='p' && types[5]=='p');
+
+	CHECK(smolGetGraphicsParams(sim,method,&steps,&delay)==ECok);
+	CHECK(!strcmp(method,"opengl_good"));
+	CHECK(steps==5);
+	CHECK(smolGetBackgroundStyle(sim,color)==ECok);
+	CHECK(CLOSE(color[0],0) && CLOSE(color[1],0) && CLOSE(color[2],0) && CLOSE(color[3],1));
+	CHECK(smolGetFrameStyle(sim,&thickness,NULL)==ECok);
+	CHECK(CLOSE(thickness,3));
+
+	CHECK(smolGetSpeciesCount(sim)==2);
+	CHECK(smolGetMoleculeStyle(sim,"A",MSsoln,&size,color)==ECok);
+	CHECK(CLOSE(size,3) && CLOSE(color[0],1) && CLOSE(color[1],0) && CLOSE(color[2],0));
+	CHECK(smolGetMoleculeStyle(sim,"B",MSsoln,&size,color)==ECok);
+	CHECK(CLOSE(size,2) && CLOSE(color[2],1));
+	CHECK(smolGetMoleculeStyle(sim,"all",MSsoln,&size,color)!=ECok);
+	CHECK(smolGetMoleculeStyle(sim,"nonexistent",MSsoln,&size,color)!=ECok);
+	CHECK(smolGetMoleculeStyle(sim,"A",MSall,&size,color)!=ECok);
+
+	CHECK(smolGetMolecules(sim,"all",MSall,NULL,NULL,NULL,0)==80);
+	CHECK(smolGetMolecules(sim,"A",MSsoln,NULL,NULL,NULL,0)==50);
+	CHECK(smolGetMolecules(sim,"A",MSfront,NULL,NULL,NULL,0)==0);
+	CHECK(smolGetMolecules(sim,"nonexistent",MSall,NULL,NULL,NULL,0)<0);
+
+	/* A truncated request reports the full count and writes only maxmolecules. */
+	for(m=0;m<11;m++) idents[m]=-99;
+	for(m=0;m<3*11;m++) pos[m]=-99;
+	n=smolGetMolecules(sim,"A",MSsoln,idents,NULL,pos,10);
+	CHECK(n==50);
+	for(m=0;m<10;m++) {
+		CHECK(idents[m]==smolGetSpeciesIndex(sim,"A"));
+		CHECK(CLOSE(pos[3*m],5) && CLOSE(pos[3*m+1],5) && CLOSE(pos[3*m+2],5)); }
+	CHECK(idents[10]==-99);
+	CHECK(pos[30]==-99);
+	checkmolecules(sim);
+
+	CHECK(smolGetSurfaceCount(sim)==1);
+	CHECK(smolGetSurfaceStyle(sim,"membrane",PFfront,&mode,&thickness,color)==ECok);
+	CHECK(mode==DMface);
+	CHECK(CLOSE(thickness,2));
+	CHECK(CLOSE(color[0],0) && CLOSE(color[1],1) && CLOSE(color[2],0) && CLOSE(color[3],0.5));
+	CHECK(smolGetSurfaceStyle(sim,"membrane",PFback,&mode,NULL,color)==ECok);
+	CHECK(mode==DMedge);
+	CHECK(CLOSE(color[0],1) && CLOSE(color[1],1) && CLOSE(color[3],1));
+	CHECK(smolGetSurfaceStyle(sim,"membrane",PFboth,&mode,NULL,NULL)!=ECok);
+	CHECK(smolGetSurfaceStyle(sim,"nonexistent",PFfront,&mode,NULL,NULL)!=ECok);
+
+	CHECK(smolGetPanelCount(sim,"membrane",PSall)==2);
+	CHECK(smolGetPanelCount(sim,"membrane",PSsph)==1);
+	CHECK(smolGetPanelCount(sim,"membrane",PSrect)==1);
+	CHECK(smolGetPanelCount(sim,"membrane",PStri)==0);
+
+	CHECK(smolGetPanelParams(sim,"membrane",PSsph,0,points,front)==2);
+	CHECK(CLOSE(points[0],5) && CLOSE(points[1],5) && CLOSE(points[2],5));
+	CHECK(CLOSE(points[3],3) && CLOSE(points[4],20) && CLOSE(points[5],15));
+	CHECK(CLOSE(front[0],1));
+
+	CHECK(smolGetPanelParams(sim,"membrane",PSrect,0,points,front)==8);
+	CHECK(CLOSE(points[0],0) && CLOSE(points[1],0) && CLOSE(points[2],0));
+	CHECK(CLOSE(front[0],1) && CLOSE(front[1],0));
+	CHECK(smolGetPanelParams(sim,"membrane",PSrect,0,NULL,NULL)==8);
+	CHECK(smolGetPanelParams(sim,"membrane",PSrect,1,points,front)==(int)ECbounds);
+	CHECK(smolGetPanelParams(sim,"membrane",PSall,0,points,front)<0);
+	return; }
+
+
+/* A sim built through the API, with no graphics statements, reports Smoldyn's
+ default graphics settings. */
+static void testdefaults(void) {
+	simptr sim;
+	double low[2]={-1,-2},high[2]={3,4},lowout[2],highout[2],color[4],thickness;
+	char method[STRCHAR];
+	int steps,delay;
+
+	sim=smolNewSim(2,low,high);
+	CHECK(sim!=NULL);
+	if(!sim) return;
+	CHECK(smolGetDimension(sim)==2);
+	CHECK(smolGetBoundaries(sim,lowout,highout,NULL)==ECok);
+	CHECK(CLOSE(lowout[0],-1) && CLOSE(lowout[1],-2) && CLOSE(highout[0],3) && CLOSE(highout[1],4));
+	CHECK(smolGetGraphicsParams(sim,method,&steps,&delay)==ECok);
+	CHECK(!strcmp(method,"none"));
+	CHECK(smolGetBackgroundStyle(sim,color)==ECok);
+	CHECK(CLOSE(color[0],1) && CLOSE(color[1],1) && CLOSE(color[2],1) && CLOSE(color[3],1));
+	CHECK(smolGetFrameStyle(sim,&thickness,color)==ECok);
+	CHECK(CLOSE(thickness,2) && CLOSE(color[0],0));
+	CHECK(smolGetSpeciesCount(sim)==0);
+	CHECK(smolGetSurfaceCount(sim)==0);
+	CHECK(smolGetMolecules(sim,"all",MSall,NULL,NULL,NULL,0)==0);
+	smolFreeSim(sim);
+	return; }
+
+
+int main(void) {
+	const char *filename="testgetters_model.txt";
+	struct LogCapture capture={0,0};
+	FILE *fptr;
+	simptr sim;
+	double tnow;
+
+	smolSetDebugMode(0);										// the test provokes errors on purpose
+	smolSetLogCallback(logcallback,&capture);
+
+	CHECK(smolGetDimension(NULL)<0);
+	CHECK(smolGetMolecules(NULL,"all",MSall,NULL,NULL,NULL,0)<0);
+
+	fptr=fopen(filename,"w");
+	if(!fptr) {
+		fprintf(stderr,"cannot write %s\n",filename);
+		return 1; }
+	fputs(ModelText,fptr);
+	fclose(fptr);
+
+	sim=smolPrepareSimFromFile(NULL,filename,"qt");
+	remove(filename);
+	CHECK(sim!=NULL);
+	if(sim) {
+		CHECK(capture.sawuserdata && capture.nmessages>0);
+		testloadedmodel(sim);
+
+		CHECK(smolRunSimUntil(sim,0.5)==ECok);
+		CHECK(smolGetSimTimes(sim,NULL,NULL,NULL,&tnow)==ECok);
+		CHECK(tnow>0.49 && tnow<0.51);
+		CHECK(smolGetMoleculeCount(sim,"B",MSall)>30);		// the reaction has converted some A
+		checkmolecules(sim);
+		smolFreeSim(sim); }
+
+	testdefaults();
+
+	smolSetLogCallback(NULL,NULL);
+	if(Failures) {
+		fprintf(stderr,"testgetters: %d check(s) failed\n",Failures);
+		return 1; }
+	printf("testgetters: all checks passed\n");
+	return 0; }

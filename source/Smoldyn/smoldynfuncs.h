@@ -484,6 +484,7 @@ int graphicsreadcolor(char **stringptr,double *rgba);
 char *graphicscolor2string(const double *rgba,char *string);
 
 // memory management
+graphicsssptr graphssalloc(void);
 void graphssfree(graphicsssptr graphss);
 
 // data structure output

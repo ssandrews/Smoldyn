@@ -61,6 +61,25 @@ extern CSTRING void smolSetLogging(const char *logfile,void (*logFunction)(simpt
 	return; }
 
 
+/* Logging callback without variable arguments, for callers that cannot
+ define C variadic functions (such as Rust).  Smoldyn always calls its logging
+ function with a fully formatted message, so the trampoline just forwards it. */
+static void (*LibLogCallback)(simptr,int,const char*,void*)=NULL;
+static void *LibLogUserdata=NULL;
+
+static void smolLogTrampoline(simptr sim,int importance,const char *message,...) {
+	if(LibLogCallback) (*LibLogCallback)(sim,importance,message,LibLogUserdata);
+	return; }
+
+
+/* smolSetLogCallback */
+extern CSTRING void smolSetLogCallback(void (*logFunction)(simptr sim,int importance,const char *message,void *userdata),void *userdata) {
+	LibLogCallback=logFunction;
+	LibLogUserdata=userdata;
+	if(logFunction) simSetLogging(NULL,NULL,smolLogTrampoline);
+	return; }
+
+
 /* smolSetThrowing */
 extern CSTRING void smolSetThrowing(int corethreshold,int libthreshold) {
 	simSetThrowing(corethreshold);
@@ -536,6 +555,48 @@ extern CSTRING enum ErrorCode smolSetPartitions(simptr sim,const char *method,do
 	return Liberrorcode; }
 
 
+/* smolGetDimension */
+extern CSTRING int smolGetDimension(simptr sim) {
+	const char *funcname="smolGetDimension";
+
+	LCHECK(sim,funcname,ECmissing,"missing sim");
+	return sim->dim;
+ failure:
+	return (int)Liberrorcode; }
+
+
+/* smolGetSimTimes */
+extern CSTRING enum ErrorCode smolGetSimTimes(simptr sim,double *timestart,double *timestop,double *timestep,double *timenow) {
+	const char *funcname="smolGetSimTimes";
+
+	LCHECK(sim,funcname,ECmissing,"missing sim");
+	if(timestart) *timestart=sim->tmin;
+	if(timestop) *timestop=sim->tmax;
+	if(timestep) *timestep=sim->dt;
+	if(timenow) *timenow=sim->time;
+	return ECok;
+ failure:
+	return Liberrorcode; }
+
+
+/* smolGetBoundaries */
+extern CSTRING enum ErrorCode smolGetBoundaries(simptr sim,double *lowbounds,double *highbounds,char *types) {
+	const char *funcname="smolGetBoundaries";
+	int d;
+
+	LCHECK(sim,funcname,ECmissing,"missing sim");
+	LCHECK(sim->wlist,funcname,ECnonexist,"system boundaries are not defined");
+	for(d=0;d<sim->dim;d++) {
+		if(lowbounds) lowbounds[d]=sim->wlist[2*d]->pos;
+		if(highbounds) highbounds[d]=sim->wlist[2*d+1]->pos;
+		if(types) {
+			types[2*d]=sim->wlist[2*d]->type;
+			types[2*d+1]=sim->wlist[2*d+1]->type; }}
+	return ECok;
+ failure:
+	return Liberrorcode; }
+
+
 /******************************************************************************/
 /********************************** Graphics **********************************/
 /******************************************************************************/
@@ -704,6 +765,69 @@ extern CSTRING enum ErrorCode smolAddTextDisplay(simptr sim,char *item) {
 	LCHECK(er!=2,funcname,ECsyntax,"listed item is not recognized or not supported");
 	LCHECK(er!=3,funcname,ECwarning,"text display item was already listed");
 	return Libwarncode;
+ failure:
+	return Liberrorcode; }
+
+
+/* Returns the sim's graphics superstructure, or if it has none, a newly allocated
+ one with default values, which the caller must free with graphssfree. */
+static graphicsssptr smolGraphicsOrDefaults(simptr sim,int *allocated) {
+	*allocated=0;
+	if(sim->graphss) return sim->graphss;
+	*allocated=1;
+	return graphssalloc(); }
+
+
+/* smolGetGraphicsParams */
+extern CSTRING enum ErrorCode smolGetGraphicsParams(simptr sim,char *method,int *timesteps,int *delay) {
+	const char *funcname="smolGetGraphicsParams";
+	graphicsssptr graphss;
+	int allocated;
+	const char *methods[]={"none","opengl","opengl_good","opengl_better"};
+
+	LCHECK(sim,funcname,ECmissing,"missing sim");
+	graphss=smolGraphicsOrDefaults(sim,&allocated);
+	LCHECK(graphss,funcname,ECmemory,"out of memory");
+	if(method) strcpy(method,(graphss->graphics>=0 && graphss->graphics<=3)?methods[graphss->graphics]:"none");
+	if(timesteps) *timesteps=graphss->graphicit;
+	if(delay) *delay=(int)graphss->graphicdelay;
+	if(allocated) graphssfree(graphss);
+	return ECok;
+ failure:
+	return Liberrorcode; }
+
+
+/* smolGetBackgroundStyle */
+extern CSTRING enum ErrorCode smolGetBackgroundStyle(simptr sim,double *color) {
+	const char *funcname="smolGetBackgroundStyle";
+	graphicsssptr graphss;
+	int allocated,c;
+
+	LCHECK(sim,funcname,ECmissing,"missing sim");
+	graphss=smolGraphicsOrDefaults(sim,&allocated);
+	LCHECK(graphss,funcname,ECmemory,"out of memory");
+	if(color)
+		for(c=0;c<4;c++) color[c]=graphss->backcolor[c];
+	if(allocated) graphssfree(graphss);
+	return ECok;
+ failure:
+	return Liberrorcode; }
+
+
+/* smolGetFrameStyle */
+extern CSTRING enum ErrorCode smolGetFrameStyle(simptr sim,double *thickness,double *color) {
+	const char *funcname="smolGetFrameStyle";
+	graphicsssptr graphss;
+	int allocated,c;
+
+	LCHECK(sim,funcname,ECmissing,"missing sim");
+	graphss=smolGraphicsOrDefaults(sim,&allocated);
+	LCHECK(graphss,funcname,ECmemory,"out of memory");
+	if(thickness) *thickness=graphss->framepts;
+	if(color)
+		for(c=0;c<4;c++) color[c]=graphss->framecolor[c];
+	if(allocated) graphssfree(graphss);
+	return ECok;
  failure:
 	return Liberrorcode; }
 
@@ -1472,6 +1596,72 @@ extern CSTRING enum ErrorCode smolSetMoleculeStyleRule(simptr sim,const char *sp
 	return Liberrorcode; }
 
 
+/* smolGetSpeciesCount */
+extern CSTRING int smolGetSpeciesCount(simptr sim) {
+	const char *funcname="smolGetSpeciesCount";
+
+	LCHECK(sim,funcname,ECmissing,"missing sim");
+	if(!sim->mols) return 0;
+	return sim->mols->nspecies-1;										// index 0 is the empty species
+ failure:
+	return (int)Liberrorcode; }
+
+
+/* smolGetMoleculeStyle */
+extern CSTRING enum ErrorCode smolGetMoleculeStyle(simptr sim,const char *species,enum MolecState state,double *size,double *color) {
+	const char *funcname="smolGetMoleculeStyle";
+	int i,c;
+
+	LCHECK(sim,funcname,ECmissing,"missing sim");
+	i=smolGetSpeciesIndexNT(sim,species);
+	LCHECK(i!=(int)ECall,funcname,ECsyntax,"species cannot be 'all'");
+	LCHECK(i>0,funcname,ECsame,NULL);
+	LCHECK(state>=0 && state<MSMAX,funcname,ECsyntax,"invalid state");
+	if(size) *size=sim->mols->display[i][state];
+	if(color)
+		for(c=0;c<3;c++) color[c]=sim->mols->color[i][state][c];
+	return ECok;
+ failure:
+	return Liberrorcode; }
+
+
+/* smolGetMolecules */
+extern CSTRING int smolGetMolecules(simptr sim,const char *species,enum MolecState state,int *speciesindices,enum MolecState *states,double *positions,int maxmolecules) {
+	const char *funcname="smolGetMolecules";
+	int i,ll,m,d,dim,count;
+	molssptr mols;
+	moleculeptr mptr;
+
+	LCHECK(sim,funcname,ECmissing,"missing sim");
+	if(!species || !strcmp(species,"all")) i=-1;
+	else {
+		i=smolGetSpeciesIndexNT(sim,species);
+		LCHECK(i>0,funcname,ECsame,NULL); }
+	LCHECK((state>=0 && state<MSMAX) || state==MSall,funcname,ECsyntax,"invalid state");
+	LCHECK(maxmolecules>=0,funcname,ECbounds,"maxmolecules cannot be negative");
+
+	mols=sim->mols;
+	if(!mols) return 0;
+	dim=sim->dim;
+	count=0;
+	for(ll=0;ll<mols->nlist;ll++) {
+		if(mols->listtype[ll]!=MLTsystem) continue;				// skip molecules held by ports
+		for(m=0;m<mols->nl[ll];m++) {
+			mptr=mols->live[ll][m];
+			if(mptr->ident<=0) continue;											// killed, not yet removed
+			if(i>0 && mptr->ident!=i) continue;
+			if(state!=MSall && mptr->mstate!=state) continue;
+			if(count<maxmolecules) {
+				if(speciesindices) speciesindices[count]=mptr->ident;
+				if(states) states[count]=mptr->mstate;
+				if(positions)
+					for(d=0;d<dim;d++) positions[count*dim+d]=mptr->pos[d]; }
+			count++; }}
+	return count;
+ failure:
+	return (int)Liberrorcode; }
+
+
 /******************************************************************************/
 /*********************************** Surfaces *********************************/
 /******************************************************************************/
@@ -1992,6 +2182,81 @@ extern CSTRING enum ErrorCode smolSetSurfaceStyle(simptr sim,const char *surface
 	return ECok;
 failure:
 	return Liberrorcode; }
+
+
+/* smolGetSurfaceCount */
+extern CSTRING int smolGetSurfaceCount(simptr sim) {
+	const char *funcname="smolGetSurfaceCount";
+
+	LCHECK(sim,funcname,ECmissing,"missing sim");
+	if(!sim->srfss) return 0;
+	return sim->srfss->nsrf;
+ failure:
+	return (int)Liberrorcode; }
+
+
+/* smolGetSurfaceStyle */
+extern CSTRING enum ErrorCode smolGetSurfaceStyle(simptr sim,const char *surface,enum PanelFace face,enum DrawMode *mode,double *thickness,double *color) {
+	const char *funcname="smolGetSurfaceStyle";
+	surfaceptr srf;
+	int s,c;
+
+	LCHECK(sim,funcname,ECmissing,"missing sim");
+	s=smolGetSurfaceIndexNT(sim,surface);
+	LCHECK(s>=0,funcname,ECsame,NULL);
+	LCHECK(face==PFfront || face==PFback,funcname,ECsyntax,"face needs to be front or back");
+	srf=sim->srfss->srflist[s];
+	if(mode) *mode=(face==PFfront)?srf->fdrawmode:srf->bdrawmode;
+	if(thickness) *thickness=srf->edgepts;
+	if(color)
+		for(c=0;c<4;c++) color[c]=(face==PFfront)?srf->fcolor[c]:srf->bcolor[c];
+	return ECok;
+ failure:
+	return Liberrorcode; }
+
+
+/* smolGetPanelCount */
+extern CSTRING int smolGetPanelCount(simptr sim,const char *surface,enum PanelShape panelshape) {
+	const char *funcname="smolGetPanelCount";
+	surfaceptr srf;
+	int s,ps,count;
+
+	LCHECK(sim,funcname,ECmissing,"missing sim");
+	s=smolGetSurfaceIndexNT(sim,surface);
+	LCHECK(s>=0,funcname,ECsame,NULL);
+	LCHECK((panelshape>=0 && panelshape<PSMAX) || panelshape==PSall,funcname,ECsyntax,"invalid panel shape");
+	srf=sim->srfss->srflist[s];
+	if(panelshape!=PSall) return srf->npanel[panelshape];
+	count=0;
+	for(ps=0;ps<PSMAX;ps++) count+=srf->npanel[ps];
+	return count;
+ failure:
+	return (int)Liberrorcode; }
+
+
+/* smolGetPanelParams */
+extern CSTRING int smolGetPanelParams(simptr sim,const char *surface,enum PanelShape panelshape,int panelindex,double *points,double *front) {
+	const char *funcname="smolGetPanelParams";
+	surfaceptr srf;
+	panelptr pnl;
+	int s,pt,d,dim;
+
+	LCHECK(sim,funcname,ECmissing,"missing sim");
+	s=smolGetSurfaceIndexNT(sim,surface);
+	LCHECK(s>=0,funcname,ECsame,NULL);
+	LCHECK(panelshape>=0 && panelshape<PSMAX,funcname,ECsyntax,"invalid panel shape");
+	srf=sim->srfss->srflist[s];
+	LCHECK(panelindex>=0 && panelindex<srf->npanel[panelshape],funcname,ECbounds,"panel index out of range");
+	pnl=srf->panels[panelshape][panelindex];
+	dim=sim->dim;
+	if(points)
+		for(pt=0;pt<pnl->npts;pt++)
+			for(d=0;d<dim;d++) points[pt*dim+d]=pnl->point[pt][d];
+	if(front)																	// front uses up to DIMMAX values, regardless of dim
+		for(d=0;d<DIMMAX;d++) front[d]=pnl->front[d];
+	return pnl->npts;
+ failure:
+	return (int)Liberrorcode; }
 
 
 /******************************************************************************/

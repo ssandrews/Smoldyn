@@ -4697,6 +4697,12 @@ C/C++: \ttt{void smolSetLogging(const char *logfile,void (*logFunction)(simptr,i
 Python: N/A\\
 This function sets the file for output logging (diagnostics, warnings, etc., but not simulation data output) and/or the logging callback function. The callback function is called whenever any output is made so that it can be handled in some way other than simply displaying it to the output file. Smoldyn has two copies of these pieces of information, of which one is in the simulation data structure and the other is in global variables; this function only sets the global variables. Enter both \ttt{logfile} and \ttt{logFunction} as \ttt{NULL} to clear the values, and otherwise entering either value as \ttt{NULL} will cause it to be ignored.
 
+\item[SetLogCallback]
+\hfill \\
+C/C++: \ttt{void smolSetLogCallback(void (*logFunction)(simptr sim,int importance,const char *message,void *userdata),void *userdata)}\\
+Python: N/A\\
+Like \ttt{smolSetLogging}, but the callback function does not use variable arguments, so it can be written in languages that cannot define C variadic functions, such as Rust. Smoldyn calls \ttt{logFunction} with each fully formatted output message, its importance, and the \ttt{userdata} pointer, which Smoldyn does not use. Messages are also written to the logging file or standard output, according to the simulation flags; for example, the ``s" flag suppresses that output. Enter \ttt{logFunction} as \ttt{NULL} to stop the callbacks.
+
 \item[SetThrowing]
 \hfill \\
 C/C++: \ttt{void smolSetThrowing(int corethreshold,int libthreshold)}
@@ -4894,6 +4900,24 @@ Python: \ttt{float getVariable(str name)}\\
 Python: $sim$.\ttt{getVariable(name)}\\
 Returns the value of the variable \ttt{name} in \ttt{value}. Returns \ttt{ECnonexist} if the variable has not been defined.
 
+\item[GetDimension]
+\hfill \\
+C/C++: \ttt{int smolGetDimension(simptr sim)}\\
+Python: N/A\\
+Returns the system dimensionality, or an error code cast as an integer.
+
+\item[GetSimTimes]
+\hfill \\
+C/C++: \ttt{enum ErrorCode smolGetSimTimes(simptr sim, double *timestart, double *timestop, double *timestep, double *timenow)}\\
+Python: N/A\\
+Returns the simulation starting time, stopping time, time step, and current time in the respective pointers. Enter any pointer as \ttt{NULL} if that value isn't wanted.
+
+\item[GetBoundaries]
+\hfill \\
+C/C++: \ttt{enum ErrorCode smolGetBoundaries(simptr sim, double *lowbounds, double *highbounds, char *types)}\\
+Python: N/A\\
+Returns the low and high system boundaries in \ttt{lowbounds} and \ttt{highbounds}, which each need room for one value per dimension. \ttt{types} needs room for 2 characters per dimension, which are returned as the boundary types of the low and then high side of each dimension: `r' for reflective, `p' for periodic, `a' for absorbing, or `t' for transparent. Boundary types are ignored during simulation if the model has surfaces. Enter any pointer as \ttt{NULL} if those values aren't wanted.
+
 \item[MoleculePerBox]
 \hfill \\
 Python: \ttt{MoleculePerBox(size: float)}\\
@@ -5065,6 +5089,24 @@ C/C++: \ttt{enum ErrorCode smolSetMoleculeStyleRule(simptr sim, const char *spec
 Python: \ttt{ErrorCode setMoleculeStyleRule(str species, MolecState state, float size=-1, List[float] color=[])}\\
 Like \ttt{smolSetMoleculeStyle}, but as a rule, which is equivalent to the \ttt{display\_size\_rule} and \ttt{color\_rule} statements. Rules apply to all species that match the species pattern \ttt{species}, which may include wildcards, including species that are generated later by rule expansion (see \ttt{smolExpandRules}). The state is entered separately in \ttt{state}, so the pattern should not include a state. Here, \ttt{color} needs 4 values (red, green, blue, and alpha); the Python version also accepts 3 values, with alpha set to 1.
 
+\item[GetSpeciesCount]
+\hfill \\
+C/C++: \ttt{int smolGetSpeciesCount(simptr sim)}\\
+Python: N/A\\
+Returns the number of species, or an error code cast as an integer. Species indices run from 1 to this number, for use with \ttt{smolGetSpeciesName}; index 0 is the empty species.
+
+\item[GetMoleculeStyle]
+\hfill \\
+C/C++: \ttt{enum ErrorCode smolGetMoleculeStyle(simptr sim, const char *species, enum MolecState state, double *size, double *color)}\\
+Python: N/A\\
+Returns the display size and color of species \ttt{species} in state \ttt{state}, as set with \ttt{smolSetMoleculeStyle}. Neither ``all" nor \ttt{MSall} are permitted. \ttt{color} needs room for 3 values (red, green, and blue). Enter either pointer as \ttt{NULL} if that value isn't wanted.
+
+\item[GetMolecules]
+\hfill \\
+C/C++: \ttt{int smolGetMolecules(simptr sim, const char *species, enum MolecState state, int *speciesindices, enum MolecState *states, double *positions, int maxmolecules)}\\
+Python: N/A\\
+Copies the species index, state, and position of each molecule in the system that has species \ttt{species} (``all" or \ttt{NULL} is permitted) and state \ttt{state} (\ttt{MSall} is permitted) into the arrays \ttt{speciesindices}, \ttt{states}, and \ttt{positions}. \ttt{positions} is filled with one row of \ttt{dim} values for each molecule. At most \ttt{maxmolecules} molecules are copied. The function returns the total number of matching molecules, which may be larger than \ttt{maxmolecules}, or an error code cast as an integer. To get just the number, enter \ttt{maxmolecules} as 0; enter any array as \ttt{NULL} if those values aren't wanted. Molecules held in ports are not included.
+
 \end{description}
 
 
@@ -5121,6 +5163,24 @@ Sets the color of any text that is displayed to the graphics window. \ttt{color}
 C/C++: \ttt{enum ErrorCode smolAddTextDisplay(simptr sim, char *item)}\\
 Python: \ttt{ErrorCode addTextDisplay(string item)}\\
 Adds \ttt{item} to the list of things that Smoldyn should display as text to the graphics window. Currently supported options are ``time" and the names of species and, optionally, their states. For species and states, the graphics window shows the number of molecules.
+
+\item[GetGraphicsParams]
+\hfill \\
+C/C++: \ttt{enum ErrorCode smolGetGraphicsParams(simptr sim, char *method, int *timesteps, int *delay)}\\
+Python: N/A\\
+Returns the graphics settings from \ttt{smolSetGraphicsParams}. \ttt{method} is returned as ``none", ``opengl", ``opengl\_good", or ``opengl\_better", and needs room for at least 16 characters. If the model has no graphics settings, this returns Smoldyn's defaults. Enter any pointer as \ttt{NULL} if that value isn't wanted.
+
+\item[GetBackgroundStyle]
+\hfill \\
+C/C++: \ttt{enum ErrorCode smolGetBackgroundStyle(simptr sim, double *color)}\\
+Python: N/A\\
+Returns the 4-value background color (red, green, blue, and alpha) in \ttt{color}. If the model has no graphics settings, this returns Smoldyn's default.
+
+\item[GetFrameStyle]
+\hfill \\
+C/C++: \ttt{enum ErrorCode smolGetFrameStyle(simptr sim, double *thickness, double *color)}\\
+Python: N/A\\
+Returns the frame thickness and 4-value frame color. If the model has no graphics settings, this returns Smoldyn's defaults. Enter either pointer as \ttt{NULL} if that value isn't wanted.
 
 \end{description}
 
@@ -5367,6 +5427,30 @@ C/C++: \ttt{enum ErrorCode smolSetSurfaceStyle(simptr sim, const char *surface, 
 Python: \ttt{ErrorCode setSurfaceStyle(str surface, PanelFace face, DrawMode mode, float thickness, List[float] color, int stipplefactor, int stipplepattern, float shininess)}\\
 Python: $surface$.\ttt{setStyle(face, drawmode: str, color: T.Color = "", thickness: float = 1, stipplefactor: int = -1, stipplepattern: int = -1, shininess: int = -1,)}\\
 Sets the graphics output style for face \ttt{face} of surface \ttt{surface}. \ttt{mode} is the drawing mode; enter it as \ttt{DMnone} to not set this parameter and otherwise enter it as \ttt{DMno} to not draw the surface, \ttt{DMvert} for vertices, \ttt{DMedge} for edges, or \ttt{DMface} for faces. The \ttt{thickness} parameter gives the point size or line width for drawing vertices or edges, or can be entered as a negative number to not set this parameter. \ttt{color} is the 4-value color vector for the surface, or can be entered as \ttt{NULL} to not set this parameter (or, in Python, a color word). \ttt{stipplefactor} is the repeat distance for the entire edge stippling pattern, or can be entered as a negative number to not set it. \ttt{stipplepattern} is the edge stippling pattern, which needs to be between 0 and 0xFFFF, or can be entered as -1 to not set this parameter. And \ttt{shininess} is the surface shininess, for use with lighting in the ``opengl\_better" graphics display option, or can be entered as -1 to not set this parameter. The parameters \ttt{thickness}, \ttt{stipplefactor}, and \ttt{stipplepattern} only apply to edge style drawing modes and ignore any input in the \ttt{face} entry. The \ttt{shininess} parameter only applies to the face style drawing modes.
+
+\item[GetSurfaceCount]
+\hfill \\
+C/C++: \ttt{int smolGetSurfaceCount(simptr sim)}\\
+Python: N/A\\
+Returns the number of surfaces, or an error code cast as an integer. Surface indices run from 0 to one less than this number, for use with \ttt{smolGetSurfaceName}.
+
+\item[GetSurfaceStyle]
+\hfill \\
+C/C++: \ttt{enum ErrorCode smolGetSurfaceStyle(simptr sim, const char *surface, enum PanelFace face, enum DrawMode *mode, double *thickness, double *color)}\\
+Python: N/A\\
+Returns the drawing mode, edge thickness, and 4-value color of face \ttt{face} of surface \ttt{surface}, as set with \ttt{smolSetSurfaceStyle}. \ttt{face} needs to be \ttt{PFfront} or \ttt{PFback}. Enter any pointer as \ttt{NULL} if that value isn't wanted.
+
+\item[GetPanelCount]
+\hfill \\
+C/C++: \ttt{int smolGetPanelCount(simptr sim, const char *surface, enum PanelShape panelshape)}\\
+Python: N/A\\
+Returns the number of panels of shape \ttt{panelshape} on surface \ttt{surface}, or the total number of panels if \ttt{panelshape} is \ttt{PSall}. Errors are returned as the error code cast as an integer.
+
+\item[GetPanelParams]
+\hfill \\
+C/C++: \ttt{int smolGetPanelParams(simptr sim, const char *surface, enum PanelShape panelshape, int panelindex, double *points, double *front)}\\
+Python: N/A\\
+Returns the geometry of panel number \ttt{panelindex} of shape \ttt{panelshape} on surface \ttt{surface}. \ttt{points} is filled with the panel's defining points, as one row of \ttt{dim} values per point, and needs room for 8 rows. \ttt{front} is filled with the panel's 3 front values. The meanings of the points and front values depend on the panel shape and are listed in the ``Properties of panels'' table in the Smoldyn code documentation. The function returns the number of points, or an error code cast as an integer. Enter either pointer as \ttt{NULL} if those values aren't wanted.
 
 \end{description}
 
