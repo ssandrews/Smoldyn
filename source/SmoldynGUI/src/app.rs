@@ -2,8 +2,9 @@
 
 use crate::runner::{Command, MAX_LOG_LINES, Runner, Status, View};
 use crate::sim::LogLine;
+use crate::viewer::{Viewer, color};
 use egui::{Color32, Key, KeyboardShortcut, Modifiers, RichText};
-use elegance::{Accent, Badge, BadgeTone, Button, Card, Checkbox, ProgressBar, Theme, glyphs};
+use elegance::{Accent, Badge, BadgeTone, Button, Card, Checkbox, ProgressBar, SegmentedControl, SegmentedSize, Theme, glyphs};
 use std::path::{Path, PathBuf};
 
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
@@ -37,7 +38,15 @@ pub struct SmoldynApp {
     title: String,
     /// A line of the file to scroll to once, such as the line with an error.
     scroll_to_line: Option<usize>,
+    /// The tab in the middle of the window: [`VIEW_TAB`] or [`MODEL_TAB`].
+    tab: usize,
+    viewer: Viewer,
 }
+
+/// The tab that shows the simulation.
+pub const VIEW_TAB: usize = 0;
+/// The tab that shows the configuration file.
+pub const MODEL_TAB: usize = 1;
 
 impl SmoldynApp {
     /// Creates the window's state, loading `file` if given.
@@ -52,6 +61,8 @@ impl SmoldynApp {
             dark: true,
             title: String::new(),
             scroll_to_line: None,
+            tab: VIEW_TAB,
+            viewer: Viewer::default(),
         };
         if let Some(file) = file {
             app.open(file);
@@ -88,12 +99,23 @@ impl SmoldynApp {
         let view = self.runner.view();
         if view.status != self.view.status {
             self.scroll_to_line = self.error_line_in(&view.status);
+            match (&self.view.status, &view.status) {
+                (Status::Loading, Status::Ready) => self.tab = VIEW_TAB,
+                (_, Status::Failed(_)) if self.scroll_to_line.is_some() => self.tab = MODEL_TAB, // show the line
+                _ => {}
+            }
         }
         self.view = view;
         self.log.extend(self.runner.take_log());
         let excess = self.log.len().saturating_sub(MAX_LOG_LINES);
         self.log.drain(..excess);
     }
+
+    /// The selected tab: [`VIEW_TAB`] or [`MODEL_TAB`].
+    pub fn tab(&self) -> usize { self.tab }
+
+    /// The simulation view, with its camera.
+    pub fn viewer(&self) -> &Viewer { &self.viewer }
 
     /// The line of the shown file, counting from 1, that a failure is in.
     fn error_line_in(&self, status: &Status) -> Option<usize> {
@@ -133,7 +155,34 @@ impl SmoldynApp {
             .show(ui, |ui| self.info_panel(ui, &theme));
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(pal.bg).inner_margin(egui::Margin::same(8)))
-            .show(ui, |ui| self.model_panel(ui, &theme));
+            .show(ui, |ui| {
+                if self.model.is_some() {
+                    // segments, unlike a tab bar, name each choice for screen readers
+                    ui.add(SegmentedControl::new(&mut self.tab, ["View", "Model"]).size(SegmentedSize::Small));
+                    ui.add_space(6.0);
+                }
+                if self.tab == VIEW_TAB && self.model.is_some() {
+                    self.view_panel(ui, &theme);
+                } else {
+                    self.model_panel(ui, &theme);
+                }
+            });
+    }
+
+    fn view_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let Some(scene) = self.view.scene.clone() else {
+            let message = match &self.view.status {
+                Status::Loading => "Loading…".to_string(),
+                Status::Failed(_) => "The file could not be loaded. See the Model tab and the log.".to_string(),
+                _ => String::new(),
+            };
+            ui.centered_and_justified(|ui| ui.label(RichText::new(message).color(theme.palette.text_muted)));
+            return;
+        };
+        let molecules = self.view.molecules.clone();
+        egui::Frame::NONE.corner_radius(8.0).show(ui, |ui| {
+            self.viewer.show(ui, &scene, &molecules, self.view.time);
+        });
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
@@ -265,8 +314,18 @@ impl SmoldynApp {
                 ui.add_space(8.0);
                 Card::new().heading("Molecules").show(ui, |ui| {
                     egui::Grid::new("species").num_columns(2).spacing([16.0, 3.0]).striped(false).show(ui, |ui| {
-                        for (name, count) in &v.species {
-                            ui.label(RichText::new(name).color(pal.text));
+                        for (i, (name, count)) in v.species.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                // the color its molecules are drawn in, in the state most are in
+                                let state = v.usual_states.get(i).copied().unwrap_or(0);
+                                let style = v.scene.as_ref().and_then(|s| s.style(i as u32 + 1, state));
+                                let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                                if let Some(style) = style.filter(|s| s.size > 0.0) {
+                                    let [r, g, b] = style.color;
+                                    ui.painter().circle(rect.center(), 5.0, color([r, g, b, 1.0]), egui::Stroke::new(1.0, pal.border));
+                                }
+                                ui.label(RichText::new(name).color(pal.text));
+                            });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.label(RichText::new(count.to_string()).monospace().color(pal.text));
                             });

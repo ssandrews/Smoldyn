@@ -5,6 +5,7 @@
 //! time; [`Sim::load`] refuses to load a second one.
 
 use crate::ffi;
+use crate::scene::{FaceStyle, MoleculeStyle, Method, Molecules, Panel, Scene, Shape, Surface};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::Path;
 use std::sync::Mutex;
@@ -238,6 +239,139 @@ impl Sim {
             .collect()
     }
 
+    /// Reads what the view draws, other than the molecules.
+    pub fn scene(&self) -> Scene {
+        let dim = self.dimension().clamp(1, 3);
+        let (low, high) = self.boundaries();
+        let pad = |v: &[f64]| {
+            let mut a = [0.0; 3];
+            a[..v.len().min(3)].copy_from_slice(&v[..v.len().min(3)]);
+            a
+        };
+
+        let mut method = vec![0 as c_char; ffi::STRCHAR];
+        let (mut background, mut frame_color, mut frame_thickness) = ([1.0; 4], [0.0, 0.0, 0.0, 1.0], 2.0);
+        // SAFETY: self.ptr is a live simulation; the buffers have the sizes Libsmoldyn documents.
+        unsafe {
+            ffi::smolGetGraphicsParams(self.ptr, method.as_mut_ptr(), std::ptr::null_mut(), std::ptr::null_mut());
+            ffi::smolGetBackgroundStyle(self.ptr, background.as_mut_ptr());
+            ffi::smolGetFrameStyle(self.ptr, &mut frame_thickness, frame_color.as_mut_ptr());
+        }
+        // SAFETY: Smoldyn wrote a NUL-terminated name.
+        let method = Method::from_name(&unsafe { CStr::from_ptr(method.as_ptr()) }.to_string_lossy());
+
+        let species = self.species();
+        let styles = species
+            .iter()
+            .map(|name| {
+                let name = CString::new(name.as_str()).unwrap_or_default();
+                std::array::from_fn(|state| {
+                    let (mut size, mut color) = (0.0, [0.0; 3]);
+                    // SAFETY: color holds 3 values, as Libsmoldyn requires.
+                    unsafe { ffi::smolGetMoleculeStyle(self.ptr, name.as_ptr(), state as c_int, &mut size, color.as_mut_ptr()) };
+                    MoleculeStyle { size: size as f32, color: color.map(|c| c as f32) }
+                })
+            })
+            .collect();
+
+        Scene {
+            dim,
+            low: pad(&low),
+            high: pad(&high),
+            method,
+            background: background.map(|c| c as f32),
+            frame_thickness: frame_thickness as f32,
+            frame_color: frame_color.map(|c| c as f32),
+            species,
+            styles,
+            surfaces: self.surfaces(dim),
+        }
+    }
+
+    fn surfaces(&self, dim: usize) -> Vec<Surface> {
+        // SAFETY: self.ptr is a live simulation.
+        let n = unsafe { ffi::smolGetSurfaceCount(self.ptr) }.max(0);
+        (0..n)
+            .filter_map(|s| {
+                let mut name = vec![0 as c_char; ffi::STRCHAR];
+                // SAFETY: name holds STRCHAR characters, longer than any surface name.
+                if unsafe { ffi::smolGetSurfaceName(self.ptr, s, name.as_mut_ptr()) }.is_null() {
+                    return None;
+                }
+                // SAFETY: Smoldyn wrote a NUL-terminated name.
+                let name_text = unsafe { CStr::from_ptr(name.as_ptr()) }.to_string_lossy().into_owned();
+                let name = name.as_ptr();
+
+                let mut thickness = 1.0;
+                let mut face = |which| {
+                    let (mut mode, mut color) = (0, [0.0; 4]);
+                    // SAFETY: color holds 4 values, as Libsmoldyn requires.
+                    unsafe { ffi::smolGetSurfaceStyle(self.ptr, name, which, &mut mode, &mut thickness, color.as_mut_ptr()) };
+                    FaceStyle { mode: (mode & (ffi::DM_VERT | ffi::DM_EDGE | ffi::DM_FACE)) as u8, color: color.map(|c| c as f32) }
+                };
+                let (front, back) = (face(ffi::PF_FRONT), face(ffi::PF_BACK));
+
+                let mut panels = Vec::new();
+                for (ps, shape) in Shape::ALL.into_iter().enumerate() {
+                    let ps = ps as c_int;
+                    // SAFETY: name is the surface's NUL-terminated name.
+                    let count = unsafe { ffi::smolGetPanelCount(self.ptr, name, ps) }.max(0);
+                    for p in 0..count {
+                        let (mut points, mut front) = ([0.0; 8 * 3], [0.0; 3]);
+                        // SAFETY: points has room for 8 points of up to 3 values, front for 3 values.
+                        let npts = unsafe { ffi::smolGetPanelParams(self.ptr, name, ps, p, points.as_mut_ptr(), front.as_mut_ptr()) };
+                        if npts < 0 {
+                            continue;
+                        }
+                        let points = (0..npts as usize)
+                            .map(|i| {
+                                let mut pt = [0.0; 3];
+                                pt[..dim].copy_from_slice(&points[i * dim..(i + 1) * dim]);
+                                pt
+                            })
+                            .collect();
+                        panels.push(Panel { shape, points, front });
+                    }
+                }
+                Some(Surface { name: name_text, front, back, thickness: thickness as f32, panels })
+            })
+            .collect()
+    }
+
+    /// Reads the species, state and position of every molecule into `into`,
+    /// reusing its memory.
+    pub fn molecules(&self, into: &mut MoleculeBuffer) -> Molecules {
+        let dim = self.dimension().clamp(1, 3);
+        loop {
+            let capacity = into.species.len();
+            // SAFETY: each array holds `capacity` molecules; NULL species means all.
+            let total = unsafe {
+                ffi::smolGetMolecules(
+                    self.ptr,
+                    std::ptr::null(),
+                    ffi::MS_ALL,
+                    into.species.as_mut_ptr(),
+                    into.states.as_mut_ptr(),
+                    into.positions.as_mut_ptr(),
+                    capacity as c_int,
+                )
+            };
+            let total = total.max(0) as usize;
+            if total <= capacity {
+                return Molecules {
+                    dim,
+                    species: into.species[..total].iter().map(|&s| s.max(0) as u32).collect(),
+                    states: into.states[..total].iter().map(|&s| s.clamp(0, ffi::MS_MAX - 1) as u8).collect(),
+                    positions: into.positions[..total * dim].iter().map(|&x| x as f32).collect(),
+                };
+            }
+            let capacity = total + total / 4 + 16; // room to grow before the next call
+            into.species.resize(capacity, 0);
+            into.states.resize(capacity, 0);
+            into.positions.resize(capacity * 3, 0.0);
+        }
+    }
+
     /// Returns the number of molecules of `species` in all states.
     pub fn molecule_count(&self, species: &str) -> i64 {
         let Ok(name) = CString::new(species) else { return 0 };
@@ -253,6 +387,14 @@ impl Drop for Sim {
         unsafe { ffi::smolFreeSim(self.ptr) };
         SIM_OPEN.store(false, Ordering::SeqCst);
     }
+}
+
+/// Memory reused between calls to [`Sim::molecules`].
+#[derive(Default)]
+pub struct MoleculeBuffer {
+    species: Vec<c_int>,
+    states: Vec<c_int>,
+    positions: Vec<f64>,
 }
 
 /// Returns and clears Libsmoldyn's last error message, if there is one.

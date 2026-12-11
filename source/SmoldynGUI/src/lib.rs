@@ -5,6 +5,8 @@
 pub mod app;
 mod ffi;
 pub mod runner;
+pub mod scene;
 pub mod sim;
+pub mod viewer;
 
 pub use app::SmoldynApp;

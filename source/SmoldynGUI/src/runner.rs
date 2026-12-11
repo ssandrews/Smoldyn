@@ -4,7 +4,8 @@
 //! while the simulation is running, and publishes a [`View`] of its state and
 //! Smoldyn's log lines about 30 times a second.
 
-use crate::sim::{LogAssembler, LogLine, Sim, StepResult, set_log_sink};
+use crate::scene::{Molecules, Scene};
+use crate::sim::{LogAssembler, LogLine, MoleculeBuffer, Sim, StepResult, set_log_sink};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -54,8 +55,9 @@ impl Status {
     pub fn can_step(&self) -> bool { matches!(self, Status::Ready | Status::Running | Status::Paused) }
 }
 
-/// A copy of the simulation's state for drawing.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// A copy of the simulation's state for drawing. The scene and molecules are
+/// shared, not copied, so cloning a view is cheap.
+#[derive(Clone, Debug, Default)]
 pub struct View {
     pub path: Option<PathBuf>,
     pub status: Status,
@@ -72,6 +74,13 @@ pub struct View {
     pub steps_per_second: f64,
     /// Each species and its number of molecules, in all states.
     pub species: Vec<(String, i64)>,
+    /// The state most molecules of each species are in, as an index into
+    /// [`crate::scene::STATES`].
+    pub usual_states: Vec<u8>,
+    /// What the view draws, read when the file is loaded.
+    pub scene: Option<Arc<Scene>>,
+    /// The molecules at `time`.
+    pub molecules: Arc<Molecules>,
 }
 
 impl View {
@@ -114,7 +123,14 @@ impl Runner {
         });
 
         let (tx, rx) = mpsc::channel();
-        let worker = Worker { shared: shared.clone(), repaint, sim: None, view: View::default(), files_open: false };
+        let worker = Worker {
+            shared: shared.clone(),
+            repaint,
+            sim: None,
+            view: View::default(),
+            files_open: false,
+            buffer: MoleculeBuffer::default(),
+        };
         let thread = std::thread::Builder::new()
             .name("smoldyn".into())
             .spawn(move || worker.run(rx))
@@ -153,6 +169,7 @@ struct Worker {
     sim: Option<Sim>,
     view: View,
     files_open: bool,
+    buffer: MoleculeBuffer,
 }
 
 impl Worker {
@@ -280,14 +297,18 @@ impl Worker {
         self.view.stop = times.stop;
         self.view.dt = times.step;
         self.view.time = times.now;
-        if self.view.dimension == 0 {
+        if self.view.scene.is_none() {
             self.view.dimension = sim.dimension();
             (self.view.low, self.view.high) = sim.boundaries();
+            self.view.scene = Some(Arc::new(sim.scene()));
         }
-        self.view.species = sim.species().into_iter().map(|name| {
-            let n = sim.molecule_count(&name);
-            (name, n)
-        }).collect();
+        let molecules = sim.molecules(&mut self.buffer);
+        if let Some(scene) = &self.view.scene {
+            let counts = molecules.counts(scene.species.len());
+            self.view.species = scene.species.iter().cloned().zip(counts).collect();
+            self.view.usual_states = molecules.usual_states(scene.species.len());
+        }
+        self.view.molecules = Arc::new(molecules);
     }
 
     /// Sends the view to the window.

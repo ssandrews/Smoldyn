@@ -4,7 +4,8 @@
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use smoldyn_gui::SmoldynApp;
-use smoldyn_gui::runner::Status;
+use smoldyn_gui::app::{MODEL_TAB, VIEW_TAB};
+use smoldyn_gui::runner::{Command, Status};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -38,6 +39,7 @@ fn window(file: Option<PathBuf>) -> Harness<'static, SmoldynApp> {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1200.0, 780.0))
         .with_pixels_per_point(1.0)
+        .with_step_dt(1.0 / 60.0) // real frame times, so two quick clicks are a double-click
         .build_ui_state(|ui, app: &mut SmoldynApp| app.show(ui), app);
     // the app requests repaints from its simulation thread, so it needs the harness's context
     let ctx = harness.ctx.clone();
@@ -95,10 +97,17 @@ fn open_run_to_the_end_and_reset() {
     let mut harness = window(Some(path));
     wait_for(&mut harness, "loading", |app| app.view().status == Status::Ready);
     harness.get_by_label("Ready");
-    harness.get_by_label("twospecies.txt");
-    harness.get_by_label_contains("A -> B"); // the file's text
+    assert_eq!(harness.state().tab(), VIEW_TAB);
     harness.get_by_label("200"); // molecules of A
     screenshot(&mut harness, "loaded");
+    harness.get_by_label("Model").click();
+    harness.run_steps(2);
+    harness.get_by_label("twospecies.txt");
+    harness.get_by_label_contains("A -> B"); // the file's text
+    screenshot(&mut harness, "model");
+    harness.get_by_label("View").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().tab(), VIEW_TAB);
 
     harness.get_by_label("Step").click();
     wait_for(&mut harness, "a step", |app| app.view().steps == 1);
@@ -146,8 +155,133 @@ fn errors_in_the_file_are_shown() {
     let mut harness = window(Some(path));
     wait_for(&mut harness, "failure", |app| matches!(app.view().status, Status::Failed(_)));
     harness.get_by_label("Error");
+    assert_eq!(harness.state().tab(), MODEL_TAB, "a load error shows the file");
     // the bad line shows in the file view and in the error message
     assert!(harness.query_all_by_label_contains("difc Q 1").count() >= 2);
     assert!(harness.get_by_label("Run").accesskit_node().is_disabled());
     screenshot(&mut harness, "error");
+}
+
+
+/// Copies a model from tests/models to a temporary folder, so running it
+/// writes nothing here.
+fn fixture(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("smoldyn-gui-ui-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{name}.txt"));
+    std::fs::copy(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/models").join(format!("{name}.txt")), &path).unwrap();
+    path
+}
+
+/// Runs a loaded simulation until at least `steps` time steps, then pauses.
+/// A fast simulation may finish first.
+fn run_for(harness: &mut Harness<'static, SmoldynApp>, steps: u64) {
+    harness.get_by_label("Run").click();
+    wait_for(harness, "running", |app| app.view().steps >= steps);
+    harness.state_mut().command(Command::Pause);
+    wait_for(harness, "paused", |app| matches!(app.view().status, Status::Paused | Status::Finished(_)));
+}
+
+#[test]
+fn views_in_one_two_and_three_dimensions() {
+    let _turn = turn();
+    for name in ["view1d", "view2d", "view3d"] {
+        let mut harness = window(Some(fixture(name)));
+        wait_for(&mut harness, "loading", |app| app.view().status == Status::Ready);
+        assert_eq!(harness.state().tab(), VIEW_TAB);
+        let scene = harness.state().view().scene.clone().expect("a scene");
+        assert!(!scene.surfaces.is_empty());
+        screenshot(&mut harness, name);
+        run_for(&mut harness, 100);
+        screenshot(&mut harness, &format!("{name}-running"));
+    }
+}
+
+/// One big red molecule in the middle of a white system.
+const DOT: &str = "dim 2\nboundaries 0 0 10\nboundaries 1 0 10\nspecies A\ncolor A 1 0 0\ndisplay_size A 1\n\
+graphics opengl_good\nbackground_color 1 1 1\nframe_thickness 0\ntime_start 0\ntime_stop 1\ntime_step 0.01\nmol 1 A 5 5\nend_file\n";
+
+fn is_red(image: &image::RgbaImage, at: egui::Pos2) -> bool {
+    let p = image.get_pixel(at.x.round() as u32, at.y.round() as u32);
+    // spheres are lighter in the middle, so red here means clearly more red than anything else
+    p[0] > 150 && p[0] as i32 - p[1] as i32 > 80 && p[0] as i32 - p[2] as i32 > 80
+}
+
+fn is_white(image: &image::RgbaImage, at: egui::Pos2) -> bool {
+    let p = image.get_pixel(at.x.round() as u32, at.y.round() as u32);
+    p[0] > 240 && p[1] > 240 && p[2] > 240
+}
+
+#[test]
+fn molecules_are_drawn_where_they_are_and_the_view_pans() {
+    let _turn = turn();
+    let path = model_file("dot");
+    std::fs::write(&path, DOT).unwrap();
+    let mut harness = window(Some(path));
+    wait_for(&mut harness, "loading", |app| app.view().status == Status::Ready);
+    harness.run_steps(2);
+    let rect = harness.state().viewer().rect();
+    // the system fits in 90% of the view, so 1 system unit is this many points
+    let radius = rect.width().min(rect.height()) * 0.9 / 10.0;
+    let center = rect.center();
+    let image = harness.render().unwrap();
+    assert!(is_red(&image, center), "the molecule at (5, 5) is in the middle");
+    assert!(is_red(&image, center + egui::vec2(0.6 * radius, 0.0)), "its radius is its display size");
+    assert!(is_white(&image, center + egui::vec2(1.6 * radius, 0.0)), "the background is the model's");
+    assert!(is_white(&image, center - egui::vec2(0.0, 1.6 * radius)));
+
+    // dragging moves the view
+    let shift = egui::vec2(radius * 2.5, 0.0);
+    harness.hover_at(center);
+    harness.drag_at(center);
+    harness.step();
+    for i in 1..=5 {
+        harness.hover_at(center + shift * (i as f32 / 5.0));
+        harness.step();
+    }
+    harness.drop_at(center + shift);
+    harness.run_steps(2);
+    let image = harness.render().unwrap();
+    assert!(is_red(&image, center + shift), "the molecule moved with the drag");
+    assert!(is_white(&image, center));
+
+    // double-clicking returns to the starting view
+    harness.hover_at(center);
+    harness.step();
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            harness.step();
+        }
+    }
+    harness.run_steps(3);
+    assert_eq!(harness.state().viewer().camera().unwrap().center, [5.0, 5.0, 0.0]);
+    harness.remove_cursor(); // the drawn cursor would cover the middle
+    harness.run_steps(2);
+    let image = harness.render().unwrap();
+    assert!(is_red(&image, center), "back in the middle");
+}
+
+#[test]
+fn dragging_turns_the_3d_view() {
+    let _turn = turn();
+    let mut harness = window(Some(fixture("view3d")));
+    wait_for(&mut harness, "loading", |app| app.view().status == Status::Ready);
+    harness.run_steps(2);
+    let before = harness.state().viewer().camera().unwrap();
+    let center = harness.state().viewer().rect().center();
+    harness.hover_at(center);
+    harness.drag_at(center);
+    harness.step();
+    for i in 1..=4 {
+        harness.hover_at(center + egui::vec2(25.0 * i as f32, 0.0));
+        harness.step();
+    }
+    harness.drop_at(center + egui::vec2(100.0, 0.0));
+    harness.run_steps(2);
+    let after = harness.state().viewer().camera().unwrap();
+    assert!((after.yaw - before.yaw - 0.8).abs() < 0.05, "turned by 100 points: {} -> {}", before.yaw, after.yaw);
+    assert_eq!(after.pitch, before.pitch);
+    assert_eq!(after.center, before.center, "turning doesn't move the center");
+    screenshot(&mut harness, "view3d-turned");
 }

@@ -35,6 +35,30 @@ pub const MS_UP: c_int = 3;
 pub const MS_DOWN: c_int = 4;
 pub const MS_BSOLN: c_int = 5;
 pub const MS_ALL: c_int = 6;
+/// Number of molecule states, `MSMAX`.
+pub const MS_MAX: c_int = 6;
+
+// enum PanelShape
+pub const PS_RECT: c_int = 0;
+pub const PS_TRI: c_int = 1;
+pub const PS_SPH: c_int = 2;
+pub const PS_CYL: c_int = 3;
+pub const PS_HEMI: c_int = 4;
+pub const PS_DISK: c_int = 5;
+/// Number of panel shapes, `PSMAX`.
+pub const PS_MAX: c_int = 6;
+
+// enum PanelFace
+pub const PF_FRONT: c_int = 0;
+pub const PF_BACK: c_int = 1;
+
+// enum DrawMode: bit flags
+pub const DM_VERT: c_int = 1;
+pub const DM_EDGE: c_int = 2;
+pub const DM_FACE: c_int = 4;
+
+/// Length of Smoldyn's short strings, `STRCHAR`, which bounds names.
+pub const STRCHAR: usize = 256;
 
 /// Length of Smoldyn's long strings, `STRCHARLONG`, which bounds error messages.
 pub const STRCHARLONG: usize = 4096;
@@ -65,4 +89,38 @@ unsafe extern "C" {
     pub fn smolGetSpeciesCount(sim: SimPtr) -> c_int;
     pub fn smolGetSpeciesName(sim: SimPtr, speciesindex: c_int, species: *mut c_char);
     pub fn smolGetMoleculeCount(sim: SimPtr, species: *const c_char, state: c_int) -> c_int;
+    pub fn smolGetMoleculeStyle(sim: SimPtr, species: *const c_char, state: c_int, size: *mut c_double, color: *mut c_double) -> c_int;
+    pub fn smolGetMolecules(
+        sim: SimPtr,
+        species: *const c_char,
+        state: c_int,
+        speciesindices: *mut c_int,
+        states: *mut c_int,
+        positions: *mut c_double,
+        maxmolecules: c_int,
+    ) -> c_int;
+
+    pub fn smolGetGraphicsParams(sim: SimPtr, method: *mut c_char, timesteps: *mut c_int, delay: *mut c_int) -> c_int;
+    pub fn smolGetBackgroundStyle(sim: SimPtr, color: *mut c_double) -> c_int;
+    pub fn smolGetFrameStyle(sim: SimPtr, thickness: *mut c_double, color: *mut c_double) -> c_int;
+
+    pub fn smolGetSurfaceCount(sim: SimPtr) -> c_int;
+    pub fn smolGetSurfaceName(sim: SimPtr, surfaceindex: c_int, surface: *mut c_char) -> *mut c_char;
+    pub fn smolGetSurfaceStyle(
+        sim: SimPtr,
+        surface: *const c_char,
+        face: c_int,
+        mode: *mut c_int,
+        thickness: *mut c_double,
+        color: *mut c_double,
+    ) -> c_int;
+    pub fn smolGetPanelCount(sim: SimPtr, surface: *const c_char, panelshape: c_int) -> c_int;
+    pub fn smolGetPanelParams(
+        sim: SimPtr,
+        surface: *const c_char,
+        panelshape: c_int,
+        panelindex: c_int,
+        points: *mut c_double,
+        front: *mut c_double,
+    ) -> c_int;
 }

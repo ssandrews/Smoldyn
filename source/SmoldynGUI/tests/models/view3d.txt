@@ -1,0 +1,48 @@
+# 3D view test: a translucent cell with molecules inside and out, and one panel of each shape
+dim 3
+boundaries 0 0 20
+boundaries 1 0 20
+boundaries 2 0 20
+species A B C
+difc A 1
+difc B 1
+difc C 0.2
+color A 1 0.25 0.25
+color B 0.3 1 0.3
+color C(front) 1 1 0.2
+display_size A 0.3
+display_size B 0.3
+display_size C(front) 0.25
+graphics opengl_good
+background_color 0 0 0
+frame_color 0.6 0.6 0.6
+frame_thickness 1
+time_start 0
+time_stop 10
+time_step 0.01
+random_seed 5
+start_surface cell
+action both all reflect
+color front 0.3 0.6 1 0.25
+color back 0.3 0.6 1 0.6
+polygon front face
+polygon back face
+panel sphere 10 10 10 5 30 20
+end_surface
+start_surface parts
+action both all reflect
+color front 0.9 0.9 0.9 0.8
+color back 0.9 0.5 0.2 0.8
+thickness 1
+polygon front face
+polygon back edge
+panel rect +2 2 2 1 6 6
+panel tri 14 2 1 19 2 1 16 6 1
+panel cyl 2 15 3 2 15 9 1.5 16 4
+panel hemi 16 16 4 2 0 0 1 16 8
+panel disk 16 4 14 2 1 0 0 24
+end_surface
+mol 100 A 10 10 10
+mol 100 B u u u
+surface_mol 60 C(front) cell sph all
+end_file

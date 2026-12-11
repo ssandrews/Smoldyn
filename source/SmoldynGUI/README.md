@@ -1,8 +1,9 @@
 # Smoldyn GUI
 
 A graphical interface for Smoldyn. It opens a configuration file, runs the
-simulation with Run, Pause, Step and Reset, and shows the simulation time,
-molecule counts and Smoldyn's output. The command-line `smoldyn` program is
+simulation with Run, Pause, Step and Reset, draws the molecules and surfaces
+in 1, 2 or 3 dimensions as they move, and shows the simulation time, molecule
+counts and Smoldyn's output. The command-line `smoldyn` program is
 unchanged.
 
 The GUI talks to Smoldyn only through Libsmoldyn's C API (`libsmoldyn.h`). It
@@ -31,7 +32,15 @@ rebuild it.
   rereads the file and starts over.
 - Output files named in the configuration file are written as they would be
   from the command line, except that existing files are replaced without asking.
-- Load errors highlight the line of the file that Smoldyn could not read.
+- The **View** tab draws the simulation with the colors, sizes and surface
+  styles from the configuration file, as Smoldyn's own graphics do: molecules
+  are dots sized in pixels for `graphics opengl`, and spheres sized in system
+  units for `opengl_good` and `opengl_better`. Drag to turn a 3D view (or to
+  move a 1D or 2D one), right-drag to move a 3D view, scroll to zoom, and
+  double-click to return to the starting view. Above 300,000 molecules, an
+  even sample is drawn.
+- The **Model** tab shows the configuration file. Load errors switch to it and
+  highlight the line that Smoldyn could not read.
 - The log shows Smoldyn's output; **Show details** adds its verbose output.
 
 ## Tests
@@ -41,8 +50,10 @@ cargo test
 ```
 
 `tests/sim.rs` tests the Libsmoldyn wrapper and the simulation thread.
-`tests/ui.rs` drives the window off screen with egui_kittest and saves
-screenshots in `target/tmp/screenshots`. The Libsmoldyn functions the GUI
+`tests/ui.rs` drives the window off screen with egui_kittest, checks drawn
+pixels, and saves screenshots in `target/tmp/screenshots`; it uses the models
+in `tests/models`. To time drawing many molecules:
+`cargo test --release --lib timing -- --ignored --nocapture`. The Libsmoldyn functions the GUI
 relies on have their own C tests in `examples/S97_libsmoldyn`
 (`testgetters.c`, `teststepping.c`), run by CTest with `-DOPTION_EXAMPLES=ON`.
 
@@ -54,6 +65,8 @@ relies on have their own C tests in `examples/S97_libsmoldyn`
 | `src/ffi.rs` | Declarations of the Libsmoldyn functions used |
 | `src/sim.rs` | `Sim`, a safe wrapper for one simulation, and Smoldyn's log |
 | `src/runner.rs` | The thread that owns the simulation and runs time steps |
+| `src/scene.rs` | What the view draws: styles, surfaces and molecules |
+| `src/viewer.rs` | Draws the simulation and moves the camera |
 | `src/app.rs` | The window |
 | `src/main.rs` | Starts the window |
 

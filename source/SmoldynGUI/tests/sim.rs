@@ -198,3 +198,96 @@ fn runner_reports_load_failures() {
     std::thread::sleep(Duration::from_millis(20));
     assert!(matches!(runner.view().status, Status::Failed(_)));
 }
+
+/// A 3D model with one panel of every shape and molecules in solution and on
+/// the surface.
+const SHAPES_3D: &str = "\
+dim 3
+boundaries 0 0 10
+boundaries 1 0 10
+boundaries 2 0 10
+species A B
+difc A 1
+color A 1 0 0
+display_size A 0.5
+color B(front) 0 1 0
+display_size B(front) 0.2
+time_start 0
+time_stop 1
+time_step 0.01
+graphics opengl_good
+background_color 0 0 0
+frame_thickness 3
+start_surface membrane
+action both all reflect
+color front 0 0 1 0.5
+color back 1 1 0 1
+polygon front face
+polygon back edge
+thickness 2
+panel rect +0 0 0 0 10 10
+panel tri 1 1 1 2 1 1 1 2 1
+panel sphere 5 5 5 3 20 15
+panel cyl 2 2 2 2 2 8 1 12 3
+panel hemi 8 8 8 1 0 0 1 12 6
+panel disk 8 2 2 1 0 0 1 16
+end_surface
+mol 10 A 5 5 5
+surface_mol 6 B(front) membrane sph all
+end_file
+";
+
+#[test]
+fn reads_the_scene_and_molecules() {
+    use smoldyn_gui::scene::{Method, Shape, draw};
+    use smoldyn_gui::sim::MoleculeBuffer;
+    let _turn = turn();
+    let path = write_model("scene", SHAPES_3D);
+    let sim = Sim::load(&path).expect("load");
+    let scene = sim.scene();
+    assert_eq!(scene.dim, 3);
+    assert_eq!(scene.method, Method::Good);
+    assert_eq!((scene.low, scene.high), ([0.0; 3], [10.0; 3]));
+    assert_eq!(scene.background, [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(scene.frame_thickness, 3.0);
+    assert_eq!(scene.species, vec!["A", "B"]);
+    let a = scene.style(1, 0).unwrap();
+    assert_eq!((a.size, a.color), (0.5, [1.0, 0.0, 0.0]));
+    let b = scene.style(2, 1).unwrap(); // B on the front of a surface
+    assert_eq!((b.size, b.color), (0.2, [0.0, 1.0, 0.0]));
+    assert!(scene.style(3, 0).is_none() && scene.style(0, 0).is_none());
+
+    assert_eq!(scene.surfaces.len(), 1);
+    let s = &scene.surfaces[0];
+    assert_eq!(s.name, "membrane");
+    assert_eq!((s.front.mode, s.front.color), (draw::FACES, [0.0, 0.0, 1.0, 0.5]));
+    assert_eq!((s.back.mode, s.back.color), (draw::EDGES, [1.0, 1.0, 0.0, 1.0]));
+    assert_eq!(s.thickness, 2.0);
+    let shapes: Vec<Shape> = s.panels.iter().map(|p| p.shape).collect();
+    assert_eq!(shapes, Shape::ALL.to_vec());
+    let sphere = &s.panels[2];
+    assert_eq!(sphere.points[0], [5.0, 5.0, 5.0]);
+    assert_eq!(sphere.points[1], [3.0, 20.0, 15.0]);
+    assert_eq!(sphere.front[0], 1.0);
+    let cylinder = &s.panels[3];
+    assert_eq!((cylinder.points[0], cylinder.points[1]), ([2.0, 2.0, 2.0], [2.0, 2.0, 8.0]));
+    assert_eq!(cylinder.points[2][0], 1.0);
+    assert_eq!(cylinder.front[2], 1.0, "front outside, in front[2] for cylinders");
+    assert_eq!(s.panels[0].points.len(), 8);
+
+    let mut buffer = MoleculeBuffer::default();
+    let molecules = sim.molecules(&mut buffer);
+    assert_eq!((molecules.len(), molecules.dim), (16, 3));
+    assert_eq!(molecules.counts(2), vec![10, 6]);
+    for m in 0..molecules.len() {
+        let p = molecules.position(m);
+        let r = ((p[0] - 5.0).powi(2) + (p[1] - 5.0).powi(2) + (p[2] - 5.0).powi(2)).sqrt();
+        match molecules.species[m] {
+            1 => assert_eq!((molecules.states[m], p), (0, [5.0, 5.0, 5.0])),
+            2 => assert!(molecules.states[m] == 1 && (r - 3.0).abs() < 1e-3, "B on the sphere: r = {r}"),
+            other => panic!("species {other}"),
+        }
+    }
+    // the buffer is reused: a second read gives the same result
+    assert_eq!(sim.molecules(&mut buffer), molecules);
+}
