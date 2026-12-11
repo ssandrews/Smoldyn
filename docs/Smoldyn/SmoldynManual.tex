@@ -5219,6 +5219,16 @@ Declares the data table called \ttt{dataname}, enabling output into it by one or
 C/C++: \ttt{enum ErrorCode smolOpenOutputFiles(simptr sim, int overwrite = 0)}\\
 Opens output files for writing. Enter \ttt{overwrite} as 1 if any existing file should be overwritten. If \ttt{overwrite} is 0 and a file with this name already exists, then Smoldyn asks the user if it should be overwritten. If the user replies no, then this function ends with an error of \ttt{ECerror}.
 
+\item[GetOutputFileCount]
+\hfill \\
+C/C++: \ttt{int smolGetOutputFileCount(simptr sim)}\\
+Returns the number of output files that have been declared, with the \ttt{output\_files} statement or \ttt{smolAddOutputFile}, or an error code (which is negative) if \ttt{sim} is missing.
+
+\item[GetOutputFileInfo]
+\hfill \\
+C/C++: \ttt{enum ErrorCode smolGetOutputFileInfo(simptr sim, int fileindex, char *path, int *append)}\\
+Returns information about output file number \ttt{fileindex}, which counts from 0. \ttt{path}, which needs to be allocated with at least \ttt{STRCHARLONG} (4096) characters, is set to the path that the file is opened with, which includes the output root and any suffix number; it is ``stdout'' or ``stderr'' for those streams. \ttt{append} is set to 1 if the file is appended to and 0 if it is overwritten. Either can be entered as \ttt{NULL} if it is not wanted. This function can be used before \ttt{smolOpenOutputFiles} to find out which existing files would be overwritten.
+
 \item[AddCommand]
 \hfill \\
 C/C++: \ttt{enum ErrorCode smolAddCommand(simptr sim, char type, double on, double off, double step, double multiplier, char *commandstring)}\\

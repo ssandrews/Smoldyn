@@ -1,7 +1,7 @@
 /* Tests the Libsmoldyn getter functions that let a client, such as a graphical
  user interface, read a simulation's state: dimension, times, boundaries,
  graphics settings, species and molecule styles, molecule positions, surface
- styles and panel geometry, plus the non-variadic logging callback.
+ styles and panel geometry, output files, plus the non-variadic logging callback.
 
  The test writes its own configuration file, loads it, checks the values it
  reads back against the file, runs part of the simulation, and checks that
@@ -194,8 +194,8 @@ static void testloadedmodel(simptr sim) {
 static void testdefaults(void) {
 	simptr sim;
 	double low[2]={-1,-2},high[2]={3,4},lowout[2],highout[2],color[4],thickness;
-	char method[STRCHAR];
-	int steps,delay;
+	char method[STRCHAR],path[STRCHARLONG],data[]="data.txt",log[]="log",out[]="stdout";
+	int steps,delay,append;
 
 	sim=smolNewSim(2,low,high);
 	CHECK(sim!=NULL);
@@ -212,6 +212,21 @@ static void testdefaults(void) {
 	CHECK(smolGetSpeciesCount(sim)==0);
 	CHECK(smolGetSurfaceCount(sim)==0);
 	CHECK(smolGetMolecules(sim,"all",MSall,NULL,NULL,NULL,0)==0);
+
+	CHECK(smolGetOutputFileCount(sim)==0);
+	CHECK(smolSetOutputPath(sim,"results/")==ECok);
+	CHECK(smolAddOutputFile(sim,data,3,0)==ECok);
+	CHECK(smolAddOutputFile(sim,log,-1,1)==ECok);
+	CHECK(smolAddOutputFile(sim,out,-1,0)==ECok);
+	CHECK(smolGetOutputFileCount(sim)==3);
+	CHECK(smolGetOutputFileInfo(sim,0,path,&append)==ECok);
+	CHECK(!strcmp(path,"results/data_003.txt") && append==0);
+	CHECK(smolGetOutputFileInfo(sim,1,path,&append)==ECok);
+	CHECK(!strcmp(path,"results/log") && append==1);
+	CHECK(smolGetOutputFileInfo(sim,2,path,NULL)==ECok);
+	CHECK(!strcmp(path,"stdout"));
+	CHECK(smolGetOutputFileInfo(sim,3,path,&append)==ECbounds);
+	CHECK(smolGetOutputFileInfo(sim,-1,NULL,NULL)==ECbounds);
 	smolFreeSim(sim);
 	return; }
 

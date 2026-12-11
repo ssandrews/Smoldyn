@@ -896,6 +896,36 @@ failure:
     return Liberrorcode;
 }
 
+/* smolGetOutputFileCount */
+extern CSTRING int smolGetOutputFileCount(simptr sim) {
+	const char *funcname="smolGetOutputFileCount";
+
+	LCHECK(sim,funcname,ECmissing,"missing sim");
+	if(!sim->cmds) return 0;
+	return sim->cmds->nfile;
+ failure:
+	return (int)Liberrorcode; }
+
+
+/* smolGetOutputFileInfo */
+extern CSTRING enum ErrorCode smolGetOutputFileInfo(simptr sim,int fileindex,char *path,int *append) {
+	const char *funcname="smolGetOutputFileInfo";
+	cmdssptr cmds;
+
+	LCHECK(sim,funcname,ECmissing,"missing sim");
+	cmds=sim->cmds;
+	LCHECK(cmds && fileindex>=0 && fileindex<cmds->nfile,funcname,ECbounds,"fileindex out of bounds");
+	if(path) {										// scmdcatfname writes libSteve's STRCHAR (512) characters
+		if(!strcmp(cmds->fname[fileindex],"stdout") || !strcmp(cmds->fname[fileindex],"stderr"))
+			strcpy(path,cmds->fname[fileindex]);
+		else
+			scmdcatfname(cmds,fileindex,path); }
+	if(append) *append=cmds->fappend[fileindex];
+	return ECok;
+ failure:
+	return Liberrorcode; }
+
+
 /* smolSetOutputFormat */
 extern CSTRING enum ErrorCode smolSetOutputFormat(simptr sim,const char *format,int precision) {
 	const char *funcname="smolSetOutputFormat";
