@@ -1,7 +1,7 @@
 # Smoldyn GUI
 
-A graphical interface for Smoldyn. It opens a configuration file, runs the
-simulation with Run, Pause, Step and Reset, draws the molecules and surfaces
+A graphical interface for Smoldyn. It opens a configuration file, lets you
+edit it, runs the simulation with Run, Pause, Step and Reset, draws the molecules and surfaces
 in 1, 2 or 3 dimensions as they move, plots molecule counts over time, and
 shows Smoldyn's output. The command-line `smoldyn` program is
 unchanged.
@@ -59,8 +59,17 @@ The icon is `macos/icon.png`, drawn by `macos/make-icon.py` (which needs Pillow)
   copied before is reused, keeping any edits. The window looks for the
   examples in `SMOLDYN_EXAMPLES`, then next to the program, then in the source
   tree it was built from.
-- **Run/Pause** (Space) and **Step** (→) run the simulation; **Reset** (⌘R)
-  rereads the file and starts over.
+- The window has three columns: the simulation's information and parameters
+  on the left, the configuration file in the middle, and the View and Plot
+  tabs on the right. Drag the borders between them to resize them.
+- The middle column is an editor for the configuration file, with line
+  numbers and colored statement names and comments. **Save** (⌘S) saves it;
+  **Save As…** (⇧⌘S) saves it in another file and opens that file. Edits take
+  effect when the file is reloaded: **Reset** saves any unsaved edits first,
+  then reloads. Opening another file or closing the window with unsaved edits
+  asks whether to save them. The Edited badge marks unsaved edits.
+- **Run/Pause** (Space) and **Step** (→) run the simulation, except while
+  typing in the editor; **Reset** (⌘R) rereads the file and starts over.
 - Output files named in the configuration file are written as they would be
   from the command line. If running would replace existing files, the window
   lists them and asks first; files declared with `append_files` are added to,
@@ -87,8 +96,8 @@ The icon is `macos/icon.png`, drawn by `macos/make-icon.py` (which needs Pillow)
   runs, every other sample is dropped whenever there are 4,096, so the plot
   covers the whole run at evenly spaced times. The plot names the spacing.
   **Export CSV** saves the counts as comma-separated values.
-- The **Model** tab shows the configuration file. Load errors switch to it and
-  highlight the line that Smoldyn could not read.
+- Load errors scroll the editor to the line that Smoldyn could not read and
+  highlight it, until that text is edited.
 - The log shows Smoldyn's output; **Show details** adds its verbose output.
 - The theme, Show details, Log scale and recent files are saved between
   sessions, in `settings.json` in the user's configuration folder

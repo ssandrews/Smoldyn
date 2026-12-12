@@ -11,21 +11,62 @@ use std::path::{Path, PathBuf};
 
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 const RESET: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::R);
+const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
+const SAVE_AS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S);
 
-/// The configuration file's text, as shown in the window.
+/// The configuration file, as edited in the window.
 struct ModelText {
     path: PathBuf,
-    lines: Vec<String>,
+    /// The text in the editor.
+    text: String,
+    /// The file's text as last read or saved, to tell whether there are unsaved edits.
+    saved: String,
+    /// The text the simulation was loaded from, so an error's line is
+    /// highlighted only while the lines are where they were.
+    loaded: String,
+    /// Why the file couldn't be read.
     error: Option<String>,
 }
 
 impl ModelText {
     fn read(path: &Path) -> ModelText {
-        match std::fs::read_to_string(path) {
-            Ok(text) => ModelText { path: path.to_owned(), lines: text.lines().map(str::to_owned).collect(), error: None },
-            Err(e) => ModelText { path: path.to_owned(), lines: Vec::new(), error: Some(e.to_string()) },
-        }
+        let (text, error) = match std::fs::read_to_string(path) {
+            Ok(text) => (text, None),
+            Err(e) => (String::new(), Some(e.to_string())),
+        };
+        ModelText { path: path.to_owned(), saved: text.clone(), loaded: text.clone(), text, error }
     }
+
+    /// Whether the editor has changes that aren't saved.
+    fn modified(&self) -> bool { self.text != self.saved }
+
+    fn name(&self) -> String { self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }
+}
+
+/// What to do once the user has answered whether to save unsaved edits.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Then {
+    /// Open this file.
+    Open(PathBuf),
+    /// Open a copy of an example: the examples folder, and the model in it.
+    OpenExample(PathBuf, PathBuf),
+    /// Close the window.
+    Close,
+}
+
+/// The answers to the unsaved-edits dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveAnswer {
+    Save,
+    Discard,
+    Cancel,
+}
+
+/// An action that is waiting for the user to save or discard unsaved edits.
+struct UnsavedRequest {
+    then: Then,
+    /// Bound to the dialog; false once it is dismissed.
+    open: bool,
 }
 
 /// Most files listed by name in the replace-files dialog.
@@ -68,7 +109,7 @@ pub struct SmoldynApp {
     title: String,
     /// A line of the file to scroll to once, such as the line with an error.
     scroll_to_line: Option<usize>,
-    /// The tab in the middle of the window: [`VIEW_TAB`], [`PLOT_TAB`] or [`MODEL_TAB`].
+    /// The tab on the right of the window: [`VIEW_TAB`] or [`PLOT_TAB`].
     tab: usize,
     viewer: Viewer,
     /// The dialog that asks to replace existing output files, while it is open.
@@ -76,14 +117,16 @@ pub struct SmoldynApp {
     /// The file whose output files the user has agreed to replace, so the
     /// window doesn't ask again after a Reset.
     replace_allowed: Option<PathBuf>,
+    /// The dialog that asks to save unsaved edits, while it is open.
+    unsaved: Option<UnsavedRequest>,
+    /// Set once the window may close without asking about unsaved edits.
+    closing: bool,
 }
 
 /// The tab that shows the simulation.
 pub const VIEW_TAB: usize = 0;
 /// The tab that plots molecule counts over time.
 pub const PLOT_TAB: usize = 1;
-/// The tab that shows the configuration file.
-pub const MODEL_TAB: usize = 2;
 
 impl SmoldynApp {
     /// Creates the window's state, loading `file` if given. Settings start
@@ -114,6 +157,8 @@ impl SmoldynApp {
             viewer: Viewer::default(),
             replace: None,
             replace_allowed: None,
+            unsaved: None,
+            closing: false,
         };
         if let Some(file) = file {
             app.open(file);
@@ -121,8 +166,15 @@ impl SmoldynApp {
         app
     }
 
-    /// Loads a configuration file.
+    /// Loads a configuration file. If the editor has unsaved edits, a
+    /// dialog asks whether to save them first.
     pub fn open(&mut self, path: PathBuf) {
+        if !self.ask_to_save(Then::Open(path.clone())) {
+            self.open_now(path);
+        }
+    }
+
+    fn open_now(&mut self, path: PathBuf) {
         self.replace = None;
         self.replace_allowed = None;
         if path.is_file() {
@@ -145,8 +197,19 @@ impl SmoldynApp {
             }
         }
         if matches!(command, Command::Reset) {
-            if let Some(model) = &self.model {
-                self.model = Some(ModelText::read(&model.path)); // show any edits
+            // Reset reads the file, so it runs the edits only once they're saved
+            if self.model.as_ref().is_some_and(ModelText::modified) && !self.save() {
+                return;
+            }
+            if let Some(model) = &mut self.model {
+                if let Ok(text) = std::fs::read_to_string(&model.path) {
+                    // show changes made in another program
+                    if text != model.saved {
+                        model.text = text.clone();
+                        model.saved = text;
+                    }
+                }
+                model.loaded = model.text.clone();
             }
             self.log.clear();
         }
@@ -183,13 +246,16 @@ impl SmoldynApp {
     /// its output files don't go into Smoldyn's examples. `root` is the
     /// examples folder that holds `model`.
     pub fn open_example(&mut self, root: &Path, model: &Path) {
+        if self.ask_to_save(Then::OpenExample(root.to_owned(), model.to_owned())) {
+            return;
+        }
         let Some(copies) = self.settings.examples_copy_folder() else {
             self.note(7, "There is no folder to copy the example to.".into());
             return;
         };
         match crate::examples::copy_example(root, model, &copies) {
             Ok(copy) => {
-                self.open(copy.clone());
+                self.open_now(copy.clone());
                 let folder = copy.parent().unwrap_or(&copies).display();
                 self.note(2, format!("Opened a copy of the example, in {folder}"));
             }
@@ -214,10 +280,8 @@ impl SmoldynApp {
         let view = self.runner.view();
         if view.status != self.view.status {
             self.scroll_to_line = self.error_line_in(&view.status);
-            match (&self.view.status, &view.status) {
-                (Status::Loading, Status::Ready) => self.tab = VIEW_TAB,
-                (_, Status::Failed(_)) if self.scroll_to_line.is_some() => self.tab = MODEL_TAB, // show the line
-                _ => {}
+            if (&self.view.status, &view.status) == (&Status::Loading, &Status::Ready) {
+                self.tab = VIEW_TAB;
             }
         }
         self.view = view;
@@ -226,7 +290,7 @@ impl SmoldynApp {
         self.log.drain(..excess);
     }
 
-    /// The selected tab: [`VIEW_TAB`], [`PLOT_TAB`] or [`MODEL_TAB`].
+    /// The selected tab: [`VIEW_TAB`] or [`PLOT_TAB`].
     pub fn tab(&self) -> usize { self.tab }
 
     /// The molecule counts recorded for the plot.
@@ -234,6 +298,91 @@ impl SmoldynApp {
 
     /// The simulation view, with its camera.
     pub fn viewer(&self) -> &Viewer { &self.viewer }
+
+    /// The editor's text.
+    pub fn model_text(&self) -> Option<&str> { self.model.as_ref().map(|m| m.text.as_str()) }
+
+    /// Replaces the editor's text, as typing does.
+    pub fn set_model_text(&mut self, text: &str) {
+        if let Some(model) = &mut self.model {
+            model.text = text.to_owned();
+        }
+    }
+
+    /// Whether the editor has edits that aren't saved.
+    pub fn is_modified(&self) -> bool { self.model.as_ref().is_some_and(ModelText::modified) }
+
+    /// Saves the editor's text to the file. Returns whether it was saved.
+    pub fn save(&mut self) -> bool {
+        let Some(model) = &mut self.model else { return false };
+        if model.error.is_some() {
+            return false; // nothing was read, so saving would empty the file
+        }
+        match std::fs::write(&model.path, &model.text) {
+            Ok(()) => {
+                model.saved = model.text.clone();
+                let name = model.name();
+                let note = if self.view.path.is_some() { format!("Saved {name}. Reset runs the changes.") } else { format!("Saved {name}.") };
+                self.note(2, note);
+                true
+            }
+            Err(e) => {
+                let path = model.path.display().to_string();
+                self.note(7, format!("Could not save {path}: {e}"));
+                false
+            }
+        }
+    }
+
+    /// Saves the editor's text to another file and opens that file.
+    pub fn save_as(&mut self, path: PathBuf) -> bool {
+        let Some(model) = &self.model else { return false };
+        match std::fs::write(&path, &model.text) {
+            Ok(()) => {
+                self.open_now(path.clone());
+                self.note(2, format!("Saved {} and opened it.", path.display()));
+                true
+            }
+            Err(e) => {
+                self.note(7, format!("Could not save {}: {e}", path.display()));
+                false
+            }
+        }
+    }
+
+    /// If the editor has unsaved edits, opens the dialog that asks whether to
+    /// save them before `then`, and returns true.
+    fn ask_to_save(&mut self, then: Then) -> bool {
+        if !self.is_modified() {
+            return false;
+        }
+        self.unsaved = Some(UnsavedRequest { then, open: true });
+        true
+    }
+
+    /// What the open unsaved-edits dialog will do once answered, if it is open.
+    pub fn unsaved_dialog(&self) -> Option<&Then> { self.unsaved.as_ref().map(|r| &r.then) }
+
+    /// Answers the unsaved-edits dialog, as its buttons do.
+    pub fn answer_unsaved(&mut self, ctx: &egui::Context, answer: SaveAnswer) {
+        let Some(request) = self.unsaved.take() else { return };
+        match answer {
+            SaveAnswer::Cancel => return,
+            SaveAnswer::Save if !self.save() => return,
+            _ => {}
+        }
+        if let Some(model) = &mut self.model {
+            model.text = model.saved.clone(); // discarded, so later questions aren't asked
+        }
+        match request.then {
+            Then::Open(path) => self.open_now(path),
+            Then::OpenExample(root, model) => self.open_example(&root, &model),
+            Then::Close => {
+                self.closing = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
 
     /// The line of the shown file, counting from 1, that a failure is in.
     fn error_line_in(&self, status: &Status) -> Option<usize> {
@@ -271,21 +420,32 @@ impl SmoldynApp {
             .min_size(220.0)
             .frame(egui::Frame::NONE.fill(pal.bg).inner_margin(egui::Margin::same(8)))
             .show(ui, |ui| self.info_panel(ui, &theme));
+        if self.model.is_some() {
+            egui::Panel::left("model")
+                .resizable(true)
+                .default_size(400.0)
+                .min_size(200.0)
+                .frame(egui::Frame::NONE.fill(pal.bg).inner_margin(egui::Margin { left: 0, right: 8, top: 8, bottom: 8 }))
+                .show(ui, |ui| self.model_panel(ui, &theme));
+        }
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(pal.bg).inner_margin(egui::Margin::same(8)))
+            .frame(egui::Frame::NONE.fill(pal.bg).inner_margin(egui::Margin { left: 0, right: 8, top: 8, bottom: 8 }))
             .show(ui, |ui| {
-                if self.model.is_some() {
-                    // segments, unlike a tab bar, name each choice for screen readers
-                    ui.add(SegmentedControl::new(&mut self.tab, ["View", "Plot", "Model"]).size(SegmentedSize::Small));
-                    ui.add_space(6.0);
+                if self.model.is_none() {
+                    ui.centered_and_justified(|ui| {
+                        ui.label(RichText::new("Open a Smoldyn configuration file with Open (⌘O), or drop one on this window.").color(pal.text_muted).size(15.0));
+                    });
+                    return;
                 }
+                // segments, unlike a tab bar, name each choice for screen readers
+                ui.add(SegmentedControl::new(&mut self.tab, ["View", "Plot"]).size(SegmentedSize::Small));
+                ui.add_space(6.0);
                 match self.tab {
-                    _ if self.model.is_none() => self.model_panel(ui, &theme),
-                    VIEW_TAB => self.view_panel(ui, &theme),
                     PLOT_TAB => self.plot_panel(ui, &theme),
-                    _ => self.model_panel(ui, &theme),
+                    _ => self.view_panel(ui, &theme),
                 }
             });
+        self.unsaved_dialog_window(&ctx, &theme);
         self.replace_files_dialog(&ctx, &theme);
         self.examples_dialog(&ctx, &theme);
         self.save_settings();
@@ -353,7 +513,7 @@ impl SmoldynApp {
         let Some(scene) = self.view.scene.clone() else {
             let message = match &self.view.status {
                 Status::Loading => "Loading…".to_string(),
-                Status::Failed(_) => "The file could not be loaded. See the Model tab and the log.".to_string(),
+                Status::Failed(_) => "The file could not be loaded. The model shows the line in error, and the log has details.".to_string(),
                 _ => String::new(),
             };
             ui.centered_and_justified(|ui| ui.label(RichText::new(message).color(theme.palette.text_muted)));
@@ -382,7 +542,7 @@ impl SmoldynApp {
         if lines.is_empty() || lines[0].1.is_empty() {
             let message = match &self.view.status {
                 Status::Loading => "Loading…",
-                Status::Failed(_) => "The file could not be loaded. See the Model tab and the log.",
+                Status::Failed(_) => "The file could not be loaded. The model shows the line in error, and the log has details.",
                 _ => "This model has no species to plot.",
             };
             ui.centered_and_justified(|ui| ui.label(RichText::new(message).color(pal.text_muted)));
@@ -448,11 +608,22 @@ impl SmoldynApp {
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
-        if self.replace.is_some() || self.examples_browser.open {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.closing && self.is_modified() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.ask_to_save(Then::Close);
+        }
+        if self.replace.is_some() || self.unsaved.is_some() || self.examples_browser.open {
             return; // the dialog has the keyboard
         }
         if ctx.input_mut(|i| i.consume_shortcut(&OPEN)) {
             self.pick_file();
+        }
+        // the longer shortcut first, as ⌘S also matches ⇧⌘S
+        if ctx.input_mut(|i| i.consume_shortcut(&SAVE_AS)) && self.model.is_some() {
+            self.pick_save_as_file();
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&SAVE)) && self.model.is_some() {
+            self.save();
         }
         if ctx.input_mut(|i| i.consume_shortcut(&RESET)) && self.view.path.is_some() {
             self.command(Command::Reset);
@@ -492,6 +663,52 @@ impl SmoldynApp {
         }
         if let Some(path) = dialog.pick_file() {
             self.open(path);
+        }
+    }
+
+    fn pick_save_as_file(&mut self) {
+        let Some(model) = &self.model else { return };
+        let mut dialog = rfd::FileDialog::new().set_title("Save the configuration file as").set_file_name(model.name()).add_filter("Smoldyn configuration", &["txt"]);
+        if let Some(dir) = model.path.parent() {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.save_file() {
+            self.save_as(path);
+        }
+    }
+
+    /// Asks whether to save unsaved edits before opening another file or closing.
+    fn unsaved_dialog_window(&mut self, ctx: &egui::Context, theme: &Theme) {
+        let Some(request) = self.unsaved.as_mut() else { return };
+        let name = self.model.as_ref().map(ModelText::name).unwrap_or_default();
+        let action = match request.then {
+            Then::Close => "closing the window",
+            _ => "opening another file",
+        };
+        let mut answer = None;
+        Modal::new("unsaved-edits", &mut request.open)
+            .heading(format!("Save the changes to {name}?"))
+            .header_icon("!")
+            .header_accent(Accent::Amber)
+            .max_width(440.0)
+            .footer(|ui| {
+                if ui.add(Button::new("Save").accent(Accent::Blue)).clicked() {
+                    answer = Some(SaveAnswer::Save);
+                }
+                if ui.add(Button::new("Don't Save").outline()).clicked() {
+                    answer = Some(SaveAnswer::Discard);
+                }
+                if ui.add(Button::new("Cancel").outline()).clicked() {
+                    answer = Some(SaveAnswer::Cancel);
+                }
+            })
+            .show(ctx, |ui| {
+                ui.label(RichText::new(format!("The model has edits that aren't saved. They will be lost if you don't save them before {action}.")).color(theme.palette.text));
+            });
+        match answer {
+            Some(answer) => self.answer_unsaved(ctx, answer),
+            None if !request.open => self.unsaved = None, // closed with Esc, ×, or the backdrop
+            None => {}
         }
     }
 
@@ -797,45 +1014,74 @@ impl SmoldynApp {
         }
     }
 
+    /// The editor for the configuration file, with line numbers.
     fn model_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let pal = &theme.palette;
         let scroll_to_line = self.scroll_to_line.take();
-        let error_line = self.error_line_in(&self.view.status);
-        let Some(model) = &self.model else {
-            ui.centered_and_justified(|ui| {
-                ui.label(RichText::new("Open a Smoldyn configuration file with Open (⌘O), or drop one on this window.").color(pal.text_muted).size(15.0));
-            });
-            return;
-        };
-        let name = model.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        Card::new().heading(name).show(ui, |ui| {
-            if let Some(error) = &model.error {
-                ui.label(RichText::new(format!("Cannot read the file: {error}")).color(pal.danger));
-                return;
+        let error_line = self.error_line_in(&self.view.status).filter(|_| self.model.as_ref().is_some_and(|m| m.text == m.loaded));
+        let Some(model) = &mut self.model else { return };
+        let (mut save, mut save_as) = (false, false);
+        let modified = model.modified();
+        ui.horizontal(|ui| {
+            ui.set_min_height(30.0); // the buttons' height, so the name is centered beside them
+            ui.label(RichText::new(model.name()).strong().color(pal.text));
+            if modified {
+                ui.add(Badge::new("Edited", BadgeTone::Warning));
             }
-            ui.label(RichText::new(model.path.display().to_string()).color(pal.text_faint).small());
-            ui.add_space(4.0);
-            let row_height = ui.fonts_mut(|f| f.row_height(&code_font()));
-            let digits = model.lines.len().max(1).to_string().len();
-            let mut scroll = egui::ScrollArea::both().auto_shrink([false, false]);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let can_save = model.error.is_none();
+                save_as = ui.add(Button::new("Save As…").outline().enabled(can_save)).on_hover_text("Save the model in another file and open it (⇧⌘S)").clicked();
+                save = ui.add(Button::icon_text(glyphs::CHECK, "Save").outline().enabled(can_save && modified)).on_hover_text("Save the model (⌘S); Reset then runs it").clicked();
+            });
+        });
+        let path = model.path.display().to_string();
+        ui.add(egui::Label::new(RichText::new(&path).color(pal.text_faint).small()).truncate()).on_hover_text(path);
+        ui.add_space(4.0);
+        if let Some(error) = &model.error {
+            ui.label(RichText::new(format!("Cannot read the file: {error}")).color(pal.danger));
+            return;
+        }
+
+        let font = code_font();
+        let row_height = ui.fonts_mut(|f| f.row_height(&font));
+        let digit_width = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
+        let digits = (model.text.lines().count().max(1).ilog10() + 1) as f32;
+        let gutter = ((digits + 2.0) * digit_width).ceil().min(120.0);
+        let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap_width: f32| ui.fonts_mut(|f| f.layout_job(highlight(text.as_str(), theme)));
+        egui::Frame::NONE.fill(pal.card).corner_radius(6.0).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+            let mut scroll = egui::ScrollArea::both().id_salt("model-editor").auto_shrink([false, false]);
             if let Some(line) = scroll_to_line {
                 scroll = scroll.vertical_scroll_offset(line.saturating_sub(4) as f32 * row_height);
             }
-            scroll.show_rows(ui, row_height, model.lines.len(), |ui, rows| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for i in rows {
-                    let job = highlight(i + 1, digits, &model.lines[i], theme);
+            scroll.show(ui, |ui| {
+                let behind = ui.painter().add(egui::Shape::Noop); // for the error line's highlight
+                let output = egui::TextEdit::multiline(&mut model.text)
+                    .id_salt("model-text")
+                    .code_editor()
+                    .font(font.clone())
+                    .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: gutter as i8, right: 8, top: 2, bottom: 2 })) // the frame's margin, not .margin(), applies
+                    .desired_width(f32::INFINITY)
+                    .min_size(ui.available_size())
+                    .layouter(&mut layouter)
+                    .show(ui);
+                let painter = ui.painter();
+                let left = output.response.rect.left();
+                for (i, row) in output.galley.rows.iter().enumerate() {
+                    let top = output.galley_pos.y + row.rect().top();
                     if error_line == Some(i + 1) {
-                        egui::Frame::NONE.fill(pal.danger.gamma_multiply(0.25)).show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.label(job);
-                        });
-                    } else {
-                        ui.label(job);
+                        let band = egui::Rect::from_x_y_ranges(left..=output.response.rect.right(), top..=top + row_height);
+                        painter.set(behind, egui::Shape::rect_filled(band, 0.0, pal.danger.gamma_multiply(0.25)));
                     }
+                    painter.text(egui::pos2(left + gutter - digit_width, top), egui::Align2::RIGHT_TOP, (i + 1).to_string(), font.clone(), pal.text_faint);
                 }
             });
         });
+        if save {
+            self.save();
+        }
+        if save_as {
+            self.pick_save_as_file();
+        }
     }
 
     fn log_panel(&mut self, ui: &mut egui::Ui, theme: &Theme) {
@@ -961,27 +1207,28 @@ fn error_line(message: &str) -> Option<usize> {
     digits.parse().ok().filter(|&n| n > 0)
 }
 
-/// Lays out one configuration-file line after its line number: comments
-/// faint, the statement name in the accent color, and the rest as normal text.
-fn highlight(number: usize, digits: usize, line: &str, theme: &Theme) -> egui::text::LayoutJob {
+/// Lays out a configuration file: comments faint, statement names in the
+/// accent color, and the rest as normal text. Lines don't wrap.
+fn highlight(text: &str, theme: &Theme) -> egui::text::LayoutJob {
     let pal = &theme.palette;
     let font = code_font();
     let mut job = egui::text::LayoutJob::default();
     let mut add = |text: &str, color: Color32| {
-        job.append(text, 0.0, egui::TextFormat { font_id: font.clone(), color, ..Default::default() });
+        if !text.is_empty() {
+            job.append(text, 0.0, egui::TextFormat { font_id: font.clone(), color, ..Default::default() });
+        }
     };
-    add(&format!("{number:>digits$}   "), pal.text_faint);
-    let (code, comment) = match line.find('#') {
-        Some(i) => (&line[..i], &line[i..]),
-        None => (line, ""),
-    };
-    let indent = code.len() - code.trim_start().len();
-    let rest = code.trim_start();
-    let word_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-    add(&code[..indent], pal.text);
-    add(&rest[..word_end], pal.blue);
-    add(&rest[word_end..], pal.text);
-    if !comment.is_empty() {
+    for line in text.split_inclusive('\n') {
+        let (code, comment) = match line.find('#') {
+            Some(i) => (&line[..i], &line[i..]),
+            None => (line, ""),
+        };
+        let indent = code.len() - code.trim_start().len();
+        let rest = &code[indent..];
+        let word_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        add(&code[..indent], pal.text);
+        add(&rest[..word_end], pal.blue);
+        add(&rest[word_end..], pal.text);
         add(comment, pal.text_faint);
     }
     job

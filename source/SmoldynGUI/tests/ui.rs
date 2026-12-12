@@ -4,7 +4,7 @@
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use smoldyn_gui::SmoldynApp;
-use smoldyn_gui::app::{MODEL_TAB, PLOT_TAB, VIEW_TAB};
+use smoldyn_gui::app::{PLOT_TAB, SaveAnswer, Then, VIEW_TAB};
 use smoldyn_gui::runner::{Command, Status};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
@@ -110,15 +110,9 @@ fn open_run_to_the_end_and_reset() {
     harness.get_by_label("Ready");
     assert_eq!(harness.state().tab(), VIEW_TAB);
     harness.get_by_label("200"); // molecules of A
+    harness.get_by_label("twospecies.txt"); // the editor's heading
+    assert_eq!(harness.state().model_text(), Some(MODEL));
     screenshot(&mut harness, "loaded");
-    harness.get_by_label("Model").click();
-    harness.run_steps(2);
-    harness.get_by_label("twospecies.txt");
-    harness.get_by_label_contains("A -> B"); // the file's text
-    screenshot(&mut harness, "model");
-    harness.get_by_label("View").click();
-    harness.run_steps(2);
-    assert_eq!(harness.state().tab(), VIEW_TAB);
 
     harness.get_by_label("Step").click();
     wait_for(&mut harness, "a step", |app| app.view().steps == 1);
@@ -261,8 +255,7 @@ fn errors_in_the_file_are_shown() {
     let mut harness = window(Some(path));
     wait_for(&mut harness, "failure", |app| matches!(app.view().status, Status::Failed(_)));
     harness.get_by_label("Error");
-    assert_eq!(harness.state().tab(), MODEL_TAB, "a load error shows the file");
-    // the bad line shows in the file view and in the error message
+    // the bad line shows in the editor and in the error message
     assert!(harness.query_all_by_label_contains("difc Q 1").count() >= 2);
     assert!(harness.get_by_label("Run").accesskit_node().is_disabled());
     screenshot(&mut harness, "error");
@@ -471,4 +464,62 @@ fn parameters_card_shows_and_restores_changes() {
     harness.get_by_label("Restore the file's values").click();
     wait_for(&mut harness, "the restore", |app| app.view().parameters.iter().all(|p| p.value == p.initial));
     assert!(harness.query_by_label("Restore the file's values").is_none());
+}
+
+#[test]
+fn the_model_is_edited_saved_and_rerun() {
+    let _turn = turn();
+    let path = model_file("edit");
+    let mut harness = window(Some(path.clone()));
+    wait_for(&mut harness, "loading", |app| app.view().status == Status::Ready);
+    assert!(!harness.state().is_modified());
+    assert!(harness.get_by_label("Save").accesskit_node().is_disabled(), "nothing to save");
+
+    // typing into the editor
+    harness.get_by_role(egui::accesskit::Role::MultilineTextInput).click();
+    harness.run_steps(2);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::ArrowDown); // to the end
+    harness.run_steps(1);
+    harness.get_by_role(egui::accesskit::Role::MultilineTextInput).type_text("# typed\n");
+    harness.run_steps(2);
+    assert!(harness.state().model_text().unwrap().ends_with("end_file\n# typed\n"), "{:?}", harness.state().model_text());
+    assert!(harness.state().is_modified());
+    harness.get_by_label("Edited");
+    screenshot(&mut harness, "edited");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), MODEL, "not saved yet");
+
+    // Save writes the file
+    harness.get_by_label("Save").click();
+    harness.run_steps(2);
+    assert!(!harness.state().is_modified());
+    assert!(harness.query_by_label("Edited").is_none());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{MODEL}# typed\n"));
+    assert!(harness.state().log().iter().any(|l| l.text == "Saved twospecies.txt. Reset runs the changes."));
+
+    // Reset saves edits first, then runs them
+    let edited = MODEL.replace("mol 200 A", "mol 50 A");
+    harness.state_mut().set_model_text(&edited);
+    harness.state_mut().command(Command::Reset);
+    wait_for(&mut harness, "reloading", |app| app.view().status == Status::Ready && app.view().species.first().is_some_and(|s| s.1 == 50));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
+    assert!(!harness.state().is_modified());
+
+    // opening another file with unsaved edits asks first
+    let other = model_file("edit-other");
+    harness.state_mut().set_model_text("dim 1\n");
+    harness.state_mut().open(other.clone());
+    harness.run_steps(2);
+    assert_eq!(harness.state().unsaved_dialog(), Some(&Then::Open(other.clone())));
+    harness.get_by_label("Don't Save");
+    screenshot(&mut harness, "unsaved");
+    let ctx = harness.ctx.clone();
+    harness.state_mut().answer_unsaved(&ctx, SaveAnswer::Cancel);
+    harness.run_steps(2);
+    assert_eq!(harness.state().model_text(), Some("dim 1\n"), "cancel keeps the edits");
+    harness.state_mut().open(other.clone());
+    harness.run_steps(2);
+    harness.get_by_label("Don't Save").click();
+    wait_for(&mut harness, "the other file", |app| app.view().path.as_deref() == Some(other.as_path()) && app.view().status == Status::Ready);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), edited, "the edits were discarded");
+    assert_eq!(harness.state().model_text(), Some(MODEL));
 }
