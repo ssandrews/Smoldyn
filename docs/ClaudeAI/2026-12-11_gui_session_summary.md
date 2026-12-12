@@ -5,8 +5,10 @@ maintainer on December 11, 2026. The session began with a build problem in
 hwacha, a non-spatial reaction network simulator with a graphical interface.
 Most of the session was spent building a graphical interface for Smoldyn,
 modeled on hwacha's. The work went into `source/SmoldynGUI`, plus new
-Libsmoldyn functions and two Libsmoldyn bug fixes. The Smoldyn changes are
-committed on the local branch `gui-api`, in commits 637563d through 0f9d54f,
+Libsmoldyn functions and two Libsmoldyn bug fixes. After the five planned
+steps, the user asked for a model editor in the middle of the window and a
+button to hide it. The Smoldyn changes are committed on the local branch
+`gui-api`, in commits 637563d through 8b14b89 (with this summary in 56ee6cd),
 which branches from `master` at 3bd63b5. The branch has not been pushed or
 merged.
 
@@ -181,9 +183,9 @@ commands between frames.
   file.
 - The window shows the time, progress, steps per second, and counts per
   species.
-- The Model tab shows the file with line numbers and colored statement
-  names. Load errors switch to it and highlight the line that Smoldyn could
-  not read.
+- A Model tab showed the file with line numbers and colored statement
+  names. Load errors switched to it and highlighted the line that Smoldyn
+  could not read. The editor in f641811 replaced this tab.
 - The log shows Smoldyn's output, with warnings and errors in color. **Show
   details** adds Smoldyn's verbose output.
 - There are dark and light themes.
@@ -250,8 +252,8 @@ the terminal, which a GUI can't use, so the window needed
     to the program, then in the source tree it was built from.
 - **Recent** lists the last ten files opened.
 - **Export CSV** on the Plot tab saves the count history.
-- **Settings:** the theme, Show details, Log scale and recent files are
-  saved in `settings.json`, in
+- **Settings:** the theme, Show details, Log scale, recent files, and (from
+  8b14b89) whether the model editor is shown are saved in `settings.json`, in
   `~/Library/Application Support/org.Smoldyn.Smoldyn-GUI` on macOS.
 
 ### CMake option and macOS app (0f9d54f)
@@ -275,13 +277,45 @@ signed, the first launch on another Mac may need right-click → Open. To
 update the installed copy, rerun the bundle script and copy the app over the
 old one.
 
+### Model editor (f641811)
+
+- The window now has three columns: information and parameters on the left,
+  the configuration file in the middle, and the View and Plot tabs on the
+  right. Each border can be dragged.
+- The middle column is an editable `TextEdit` with line numbers, painted in
+  the text edit's left margin, and the same highlighting as before.
+  Undo works. Space and → type text while the editor has the keyboard,
+  instead of running the simulation.
+- **Save** (⌘S) writes the file. **Save As…** (⇧⌘S) writes a new file and
+  opens it. An **Edited** badge marks unsaved changes.
+- The simulation runs the file, not the editor's text, so edits take effect
+  on reload. **Reset** saves unsaved edits first, then reloads. Without
+  unsaved edits, Reset rereads the file, so changes made in another program
+  show.
+- Opening another file, a recent file or an example, or closing the window,
+  with unsaved edits asks Save, Don't Save or Cancel.
+- A load error scrolls the editor to the bad line and highlights it, until
+  the text is edited.
+
+### Hiding the model editor (8b14b89)
+
+**Hide model** in the toolbar hides the editor, giving its room to the view
+and plot, and **Show model** brings it back. The choice is saved between
+sessions. A load error shows the editor again, so the highlighted line is
+visible. The button is disabled when no file is open.
+
+After each of these two commits, `Smoldyn.app` was rebuilt and copied over
+the one in `/Applications`, and checked as before.
+
 ## Tests
 
-- 41 Rust tests pass (`cargo test` in `source/SmoldynGUI`), and clippy is
+- 42 Rust tests pass (`cargo test` in `source/SmoldynGUI`), and clippy is
   clean.
   - `tests/sim.rs` tests the wrapper and the simulation thread.
   - `tests/ui.rs` drives the window off screen with egui_kittest, checks
-    drawn pixels, and saves screenshots in `target/tmp/screenshots`.
+    drawn pixels, and saves screenshots in `target/tmp/screenshots`. It
+    types into the editor, saves, resets with edits, answers the
+    unsaved-edits dialog, and hides and shows the editor.
 - The C tests `testgetters` and `teststepping` pass. CTest runs them with
   `-DOPTION_EXAMPLES=ON`. The Python tests passed after the Libsmoldyn bug
   fixes.
@@ -310,6 +344,14 @@ old one.
   - The Recent and Examples buttons looked different from Open.
   - Earlier: loose line spacing, a disabled Run button that looked
     clickable, and errors not pointing at their line.
+- **Editor layout:** with a custom frame, `TextEdit::margin` is ignored,
+  because the frame's own inner margin replaces it. At first, the line
+  numbers were drawn on top of the text. The gutter is now the frame's inner
+  margin. A `Layout::left_to_right` with centered alignment for the editor's
+  heading took the panel's full height and pushed the editor down.
+- **A test that raced the simulation thread:** a test clicked Hide model
+  after opening a bad file, but loading had already failed, so the editor
+  never reappeared. The test now hides the editor before opening the file.
 - **Bundle script:** rsync with `--files-from` copied untracked files and
   ignored its excludes. The script now filters the `git ls-files` list with
   grep.
@@ -327,3 +369,6 @@ old one.
 - `examples/S8_reactions/bireact/bireactABout.txt` is modified and
   uncommitted.
 - The `gui-api` branch is not pushed or merged into `master`.
+- With the editor shown at the default window width (1200 points), the view
+  column is narrower than before. Hide model or a wider window gives it more
+  room.
