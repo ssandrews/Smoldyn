@@ -15,6 +15,8 @@ pub struct Settings {
     pub show_details: bool,
     /// Whether the plot's count axis is logarithmic.
     pub log_counts: bool,
+    /// Whether the window shows the model editor.
+    pub show_model: bool,
     /// Recently opened configuration files, newest first.
     pub recent: Vec<PathBuf>,
     /// Where examples are copied to before opening, so their output files
@@ -23,7 +25,7 @@ pub struct Settings {
 }
 
 impl Default for Settings {
-    fn default() -> Settings { Settings { dark: true, show_details: false, log_counts: false, recent: Vec::new(), examples_copy: None } }
+    fn default() -> Settings { Settings { dark: true, show_details: false, log_counts: false, show_model: true, recent: Vec::new(), examples_copy: None } }
 }
 
 impl Settings {

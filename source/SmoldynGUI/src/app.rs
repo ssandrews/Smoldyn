@@ -280,6 +280,9 @@ impl SmoldynApp {
         let view = self.runner.view();
         if view.status != self.view.status {
             self.scroll_to_line = self.error_line_in(&view.status);
+            if self.scroll_to_line.is_some() {
+                self.settings.show_model = true; // show the line in error
+            }
             if (&self.view.status, &view.status) == (&Status::Loading, &Status::Ready) {
                 self.tab = VIEW_TAB;
             }
@@ -420,7 +423,7 @@ impl SmoldynApp {
             .min_size(220.0)
             .frame(egui::Frame::NONE.fill(pal.bg).inner_margin(egui::Margin::same(8)))
             .show(ui, |ui| self.info_panel(ui, &theme));
-        if self.model.is_some() {
+        if self.model.is_some() && self.settings.show_model {
             egui::Panel::left("model")
                 .resizable(true)
                 .default_size(400.0)
@@ -879,6 +882,10 @@ impl SmoldynApp {
                 let theme_label = if self.settings.dark { "Light theme" } else { "Dark theme" };
                 if ui.add(Button::new(theme_label).outline()).clicked() {
                     self.settings.dark = !self.settings.dark;
+                }
+                let (model_label, model_hint) = if self.settings.show_model { ("Hide model", "Hide the model editor, to give the view more room") } else { ("Show model", "Show the model editor") };
+                if ui.add(Button::new(model_label).outline().enabled(self.model.is_some())).on_hover_text(model_hint).clicked() {
+                    self.settings.show_model = !self.settings.show_model;
                 }
                 ui.add_space(8.0);
                 let (text, tone) = status_badge(&status);

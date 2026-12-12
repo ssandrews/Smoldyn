@@ -113,6 +113,15 @@ fn open_run_to_the_end_and_reset() {
     harness.get_by_label("twospecies.txt"); // the editor's heading
     assert_eq!(harness.state().model_text(), Some(MODEL));
     screenshot(&mut harness, "loaded");
+    let narrow = harness.state().viewer().rect().width();
+    harness.get_by_label("Hide model").click();
+    harness.run_steps(3);
+    assert!(harness.query_by_label("twospecies.txt").is_none(), "the editor is hidden");
+    assert!(harness.state().viewer().rect().width() > narrow + 200.0, "the view takes its room");
+    screenshot(&mut harness, "model-hidden");
+    harness.get_by_label("Show model").click();
+    harness.run_steps(3);
+    harness.get_by_label("twospecies.txt");
 
     harness.get_by_label("Step").click();
     wait_for(&mut harness, "a step", |app| app.view().steps == 1);
@@ -250,11 +259,16 @@ fn space_runs_and_pauses() {
 #[test]
 fn errors_in_the_file_are_shown() {
     let _turn = turn();
+    let mut harness = window(Some(model_file("error-good")));
+    wait_for(&mut harness, "loading", |app| app.view().status == Status::Ready);
+    harness.get_by_label("Hide model").click(); // a load error shows the editor again
+    harness.run_steps(2);
     let path = model_file("error");
     std::fs::write(&path, "dim 2\nboundaries 0 0 10\nboundaries 1 0 10\nspecies A\nmol 10 A u u\ndifc Q 1\nend_file\n").unwrap();
-    let mut harness = window(Some(path));
+    harness.state_mut().open(path);
     wait_for(&mut harness, "failure", |app| matches!(app.view().status, Status::Failed(_)));
     harness.get_by_label("Error");
+    harness.get_by_label("Hide model");
     // the bad line shows in the editor and in the error message
     assert!(harness.query_all_by_label_contains("difc Q 1").count() >= 2);
     assert!(harness.get_by_label("Run").accesskit_node().is_disabled());

@@ -68,6 +68,8 @@ The icon is `macos/icon.png`, drawn by `macos/make-icon.py` (which needs Pillow)
   effect when the file is reloaded: **Reset** saves any unsaved edits first,
   then reloads. Opening another file or closing the window with unsaved edits
   asks whether to save them. The Edited badge marks unsaved edits.
+  **Hide model** in the toolbar hides the editor to give the view more room,
+  and **Show model** brings it back; a load error shows it too.
 - **Run/Pause** (Space) and **Step** (→) run the simulation, except while
   typing in the editor; **Reset** (⌘R) rereads the file and starts over.
 - Output files named in the configuration file are written as they would be
@@ -99,9 +101,10 @@ The icon is `macos/icon.png`, drawn by `macos/make-icon.py` (which needs Pillow)
 - Load errors scroll the editor to the line that Smoldyn could not read and
   highlight it, until that text is edited.
 - The log shows Smoldyn's output; **Show details** adds its verbose output.
-- The theme, Show details, Log scale and recent files are saved between
-  sessions, in `settings.json` in the user's configuration folder
-  (`~/Library/Application Support/org.Smoldyn.Smoldyn-GUI` on macOS).
+- The theme, Show details, Log scale, whether the model is shown, and recent
+  files are saved between sessions, in `settings.json` in the user's
+  configuration folder (`~/Library/Application Support/org.Smoldyn.Smoldyn-GUI`
+  on macOS).
 
 ## Tests
 
