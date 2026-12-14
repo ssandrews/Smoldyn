@@ -31,7 +31,9 @@ filaments. The Smoldyn changes were made on the branch `gui-api`, in commits
   files, `target/`, and example output. Example output files in the source
   tree were not written while testing.
 - A modification to `examples/S8_reactions/bireact/bireactABout.txt` appeared
-  during the session and was left uncommitted, at the user's request.
+  during the session and was left uncommitted, at the user's request. It
+  rewrote all 1,000 lines, likely output from a run of the example. After
+  the merge, the user had it discarded with `git restore`.
 - Each change was checked by running the real window as well as the tests.
   The UI tests save screenshots, and Claude looked at them. This caught
   several layout problems, listed below.
@@ -435,8 +437,6 @@ over the one in `/Applications`, and checked as before.
 - Exporting the view to PNG, part of the original plan, was not done; only
   CSV export of the counts was.
 - The hwacha `getrandom` fix is uncommitted in the hwacha folder.
-- `examples/S8_reactions/bireact/bireactABout.txt` is modified and
-  uncommitted, now in the `master` working tree.
 - The CI results for the merge into `master` weren't checked from the
   session. The C tests had only been run on macOS.
 - Filament force arrows (`draw_force`), dashed filament lines (stipple), and
