@@ -11,7 +11,8 @@ button to hide it, a speed limit for watching simulations, and drawing of
 filaments. The Smoldyn changes were made on the branch `gui-api`, in commits
 637563d through 7cdbf82 (plus commits of this summary), which branched from
 `master` at 3bd63b5. At the end of the session they were merged into
-`master` and pushed (see Part 5).
+`master` and pushed (see Part 5), and a Linux CI failure led to a fix of an
+older bug in output file names (Part 6).
 
 ## Working conventions used
 
@@ -367,6 +368,41 @@ over the one in `/Applications`, and checked as before.
 - After checking that every commit on `gui-api` and `origin/gui-api` was in
   `master`, the branch was deleted locally and on GitHub.
 
+## Part 6: CI results and a fix to output file names (97de851, December 14)
+
+- **Reading the results:** without `gh`, the CI results were read from
+  GitHub's public REST API with `curl`. On the merge and on each later push,
+  "Release Linux" and "Release Windows" passed. Two "Release Mac OS" jobs
+  were never given a runner ("not acquired by Runner", with a notice about
+  macOS arm64 capacity), and later macOS jobs stayed queued, a GitHub
+  problem rather than a code one. "Build and test" (Linux) failed in its
+  CTest step, which exited with code 8.
+- **Finding the failing test:** job logs need a signed-in user, so with the
+  user's agreement, Claude started Docker Desktop and repeated the workflow
+  in an `ubuntu:24.04` container, from a clean copy of `master` with the
+  workflow's CMake options (`-DOPTION_PYTHON=ON -DOPTION_EXAMPLES=ON`) and
+  CTest under `xvfb-run`. One of 46 tests failed: `testgetters`, at its
+  check that `data` with suffix 3 in folder `results/` is
+  `results/data_003.txt`.
+- **The bug,** which predates this session: `scmdcatfname` in
+  `source/libSteve/SimCommand.c` added the suffix with
+  `snprintf(str+strlen(str),sizeof(str)-strlen(str),...)`. `str` is a
+  pointer, so `sizeof(str)` is 8, and for names longer than 8 characters
+  the size wrapped around to a huge number. macOS ignores this and writes
+  the suffix. A small test program showed that Ubuntu's glibc aborts with
+  "buffer overflow detected" when `_FORTIFY_SOURCE` is on, and otherwise the
+  suffix is lost, as in CI. So on Linux, numbered output files from the
+  command-line program probably lost their `_003`-style suffixes too.
+- **The fix (97de851):** `scmdcatfname` now limits the suffix to libSteve's
+  `STRCHAR` (512), as the lines around it do. `Zn_vect2csvstring` in
+  `source/libSteve/Zn.c`, used for the "box (…) has N molecules in it"
+  warning, had the same mistake twice; it now uses a documented
+  256-character limit, the size of Smoldyn's buffers for it. A search found
+  no other `sizeof` of a pointer parameter.
+- **Checks:** all 46 tests pass in the Linux container, and on macOS the C
+  tests and the GUI's Rust tests pass. The fix was pushed to `master`. Its
+  CI run hadn't finished when this summary was written.
+
 ## Tests
 
 - 43 Rust tests pass (`cargo test` in `source/SmoldynGUI`), and clippy is
@@ -423,6 +459,9 @@ over the one in `/Applications`, and checked as before.
   measured over half a second, and the limit is shown until then.
 - **Merge message:** `git merge -F -` doesn't read the message from standard
   input as `git commit -F -` does; the message went in a file instead.
+- **Testing CI's code only on macOS:** the C tests written for this work
+  had only been run on macOS, where the `sizeof` bug is harmless, so the
+  Linux failure was found only after the merge was pushed.
 - **Bundle script:** rsync with `--files-from` copied untracked files and
   ignored its excludes. The script now filters the `git ls-files` list with
   grep.
@@ -436,8 +475,8 @@ over the one in `/Applications`, and checked as before.
   because it doesn't call `smolRunSim`.
 - Exporting the view to PNG, part of the original plan, was not done; only
   CSV export of the counts was.
-- The CI results for the merge into `master` weren't checked from the
-  session. The C tests had only been run on macOS.
+- The CI run for the fix (97de851) hadn't finished when this summary was
+  written. "Release Mac OS" jobs were waiting for GitHub runners.
 - Filament force arrows (`draw_force`), dashed filament lines (stipple), and
   the sequence letters Smoldyn draws beside 3D filaments are not drawn. None
   of the examples use the first two; force arrows would need another
