@@ -5,7 +5,7 @@
 //! time; [`Sim::load`] refuses to load a second one.
 
 use crate::ffi;
-use crate::scene::{FaceStyle, MoleculeStyle, Method, Molecules, Panel, Scene, Shape, Surface};
+use crate::scene::{FaceStyle, Filament, FilamentStyle, MoleculeStyle, Method, Molecules, Panel, Scene, Shape, Surface};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -409,7 +409,76 @@ impl Sim {
             species,
             styles,
             surfaces: self.surfaces(dim),
+            filament_types: self.filament_types(),
         }
+    }
+
+    /// The filament types' names, in Smoldyn's order.
+    fn filament_type_names(&self) -> Vec<CString> {
+        // SAFETY: self.ptr is a live simulation.
+        let n = unsafe { ffi::smolGetFilamentTypeCount(self.ptr) }.max(0);
+        (0..n)
+            .filter_map(|t| {
+                let mut name = vec![0 as c_char; ffi::STRCHAR];
+                // SAFETY: name holds STRCHAR characters, longer than any filament type name.
+                if unsafe { ffi::smolGetFilamentTypeName(self.ptr, t, name.as_mut_ptr()) }.is_null() {
+                    return None;
+                }
+                // SAFETY: Smoldyn wrote a NUL-terminated name.
+                Some(unsafe { CStr::from_ptr(name.as_ptr()) }.to_owned())
+            })
+            .collect()
+    }
+
+    fn filament_types(&self) -> Vec<FilamentStyle> {
+        self.filament_type_names()
+            .into_iter()
+            .map(|name| {
+                let (mut mode, mut thickness, mut color) = (0, 1.0, [0.0, 0.0, 0.0, 1.0]);
+                // SAFETY: color holds 4 values, as Libsmoldyn requires; shininess isn't wanted.
+                unsafe { ffi::smolGetFilamentTypeStyle(self.ptr, name.as_ptr(), &mut mode, &mut thickness, color.as_mut_ptr(), std::ptr::null_mut()) };
+                FilamentStyle {
+                    name: name.to_string_lossy().into_owned(),
+                    mode: (mode & (ffi::DM_VERT | ffi::DM_EDGE | ffi::DM_FACE)) as u8,
+                    thickness: thickness as f32,
+                    color: color.map(|c| c as f32),
+                }
+            })
+            .collect()
+    }
+
+    /// Reads every filament's nodes. Filament types are numbered as in
+    /// [`Scene::filament_types`].
+    pub fn filaments(&self) -> Vec<Filament> {
+        let dim = self.dimension().clamp(1, 3);
+        let mut filaments = Vec::new();
+        let mut buffer = Vec::new();
+        for (kind, name) in self.filament_type_names().iter().enumerate() {
+            // SAFETY: name is the type's NUL-terminated name.
+            let count = unsafe { ffi::smolGetFilamentCount(self.ptr, name.as_ptr()) }.max(0);
+            for f in 0..count {
+                // SAFETY: NULL nodes only asks for the number of nodes.
+                let n = unsafe { ffi::smolGetFilamentNodes(self.ptr, name.as_ptr(), f, std::ptr::null_mut(), 0) };
+                if n <= 0 {
+                    continue;
+                }
+                buffer.resize(n as usize * dim, 0.0);
+                // SAFETY: buffer holds n nodes of dim values.
+                let n = unsafe { ffi::smolGetFilamentNodes(self.ptr, name.as_ptr(), f, buffer.as_mut_ptr(), n) }.max(0) as usize;
+                let nodes = buffer[..n * dim]
+                    .chunks(dim)
+                    .map(|c| {
+                        let mut p = [0.0; 3];
+                        for (d, &x) in c.iter().enumerate() {
+                            p[d] = x as f32;
+                        }
+                        p
+                    })
+                    .collect();
+                filaments.push(Filament { kind, nodes });
+            }
+        }
+        filaments
     }
 
     fn surfaces(&self, dim: usize) -> Vec<Surface> {
@@ -487,6 +556,7 @@ impl Sim {
                     species: into.species[..total].iter().map(|&s| s.max(0) as u32).collect(),
                     states: into.states[..total].iter().map(|&s| s.clamp(0, ffi::MS_MAX - 1) as u8).collect(),
                     positions: into.positions[..total * dim].iter().map(|&x| x as f32).collect(),
+                    filaments: self.filaments(),
                 };
             }
             let capacity = total + total / 4 + 16; // room to grow before the next call

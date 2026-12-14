@@ -9,6 +9,11 @@
 //! style of the face that points toward the viewer, and everything is sorted
 //! from back to front so translucent surfaces and the molecules inside them
 //! show correctly.
+//!
+//! Filaments are drawn as `RenderFilaments` draws them: in 2D as lines and
+//! points sized in pixels, and in 3D as tubes whose radius is the type's
+//! thickness in system units (faces), or as lines and points. Smoldyn draws
+//! no filaments in 1D.
 
 use crate::scene::{FaceStyle, Molecules, Panel, Scene, Shape, draw};
 use egui::{Color32, Mesh, Pos2, Rect, Sense, Shape as EguiShape, Vec2, pos2, vec2};
@@ -207,6 +212,7 @@ pub fn paint(scene: &Scene, molecules: &Molecules, projection: &Projection, rect
             }
         }
         drawn = molecule_items(scene, molecules, projection, &mut items);
+        filament_items(scene, molecules, projection, &mut items);
         items.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, item) in items {
             canvas.item(item);
@@ -227,6 +233,9 @@ pub fn paint(scene: &Scene, molecules: &Molecules, projection: &Projection, rect
         }
         let mut items = Vec::new();
         drawn = molecule_items(scene, molecules, projection, &mut items);
+        if scene.dim == 2 {
+            filament_items(scene, molecules, projection, &mut items); // over the molecules, as in Smoldyn
+        }
         for (_, item) in items {
             canvas.item(item);
         }
@@ -241,6 +250,8 @@ enum Item {
     Line(Pos2, Pos2, f32, Color32),
     /// A filled circle; shaded ones are lighter in the middle, like a sphere.
     Disc(Pos2, f32, Color32, bool),
+    /// A line shaded across its width, like a cylinder seen from the side.
+    Tube(Pos2, Pos2, f32, Color32),
 }
 
 #[derive(Default)]
@@ -254,6 +265,31 @@ impl Canvas {
             Item::Triangle(p, c) => self.triangle(p[0], p[1], p[2], c),
             Item::Line(a, b, w, c) => self.line(a, b, w, c),
             Item::Disc(p, r, c, shaded) => self.disc(p, r, c, shaded),
+            Item::Tube(a, b, w, c) => self.tube(a, b, w, c),
+        }
+    }
+
+    /// A line lighter along its middle and darker at its sides, with smooth edges.
+    fn tube(&mut self, a: Pos2, b: Pos2, width: f32, color: Color32) {
+        let d = b - a;
+        let len = d.length();
+        if len < 1e-3 || !len.is_finite() || width < 2.0 {
+            return self.line(a, b, width, color);
+        }
+        let unit = vec2(-d.y, d.x) / len;
+        let (rim, middle) = (scale_rgb(color, 0.7), lighten(color, 0.45));
+        // across the tube: fringe, rim, middle, rim, fringe
+        let across = [(width + FEATHER) / 2.0, (width - FEATHER) / 2.0, 0.0, -(width - FEATHER) / 2.0, -(width + FEATHER) / 2.0];
+        let colors = [Color32::TRANSPARENT, rim, middle, rim, Color32::TRANSPARENT];
+        let i = self.mesh.vertices.len() as u32;
+        for p in [a, b] {
+            for (offset, c) in across.iter().zip(colors) {
+                self.mesh.colored_vertex(p + unit * *offset, c);
+            }
+        }
+        for k in 0..4 {
+            self.mesh.add_triangle(i + k, i + k + 1, i + 5 + k + 1);
+            self.mesh.add_triangle(i + k, i + 5 + k + 1, i + 5 + k);
         }
     }
 
@@ -364,6 +400,46 @@ fn molecule_items(scene: &Scene, molecules: &Molecules, projection: &Projection,
         drawn += 1;
     }
     drawn
+}
+
+/// Adds the filaments, in 2D or 3D. Each filament type is drawn in the
+/// modes its `polygon` statement names: faces as tubes in 3D (and as lines in
+/// 2D, where Smoldyn treats faces as edges), edges as lines, and vertices as
+/// points, with point sizes, as for OpenGL, twice the thickness.
+fn filament_items(scene: &Scene, molecules: &Molecules, projection: &Projection, items: &mut Vec<(f64, Item)>) {
+    for filament in &molecules.filaments {
+        let Some(style) = scene.filament_types.get(filament.kind) else { continue };
+        if style.mode == 0 || filament.nodes.len() < 2 {
+            continue;
+        }
+        let c = color(style.color);
+        let nodes: Vec<V3> = filament.nodes.iter().map(|p| p.map(|x| x as f64)).collect();
+        let faces = style.mode & draw::FACES != 0;
+        let edges = style.mode & draw::EDGES != 0 || faces && scene.dim == 2;
+        if faces && scene.dim == 3 {
+            let width = (2.0 * style.thickness as f64 * projection.scale) as f32;
+            for w in nodes.windows(2) {
+                let ((pa, da), (pb, db)) = (projection.project(w[0]), projection.project(w[1]));
+                items.push(((da + db) / 2.0, Item::Tube(pa, pb, width, c)));
+            }
+            for &node in &nodes {
+                // round joints just behind the tubes, filling the gaps on the outside of bends
+                let (p, depth) = projection.project(node);
+                items.push((depth - 1e-6, Item::Disc(p, width / 2.0, c, false)));
+            }
+        } else if edges {
+            for w in nodes.windows(2) {
+                line_item(w[0], w[1], style.thickness, c, 0.0, projection, items);
+            }
+        }
+        if style.mode & draw::VERTICES != 0 {
+            for &node in &nodes {
+                let (p, depth) = projection.project(node);
+                // in front of the lines and tubes through the node
+                items.push((depth + 1e-6, Item::Disc(p, style.thickness.max(0.75), c, false)));
+            }
+        }
+    }
 }
 
 fn frame_flat(scene: &Scene, projection: &Projection, rect: Rect, canvas: &mut Canvas) {
@@ -676,6 +752,7 @@ mod tests {
             species: vec!["A".into()],
             styles: vec![[MoleculeStyle { size: 3.0, color: [1.0, 0.0, 0.0] }; 6]],
             surfaces: Vec::<Surface>::new(),
+            filament_types: Vec::new(),
         }
     }
 
@@ -788,7 +865,7 @@ mod tests {
     fn large_counts_are_sampled() {
         let s = scene(2);
         let n = DRAW_LIMIT * 2 + 1;
-        let molecules = Molecules { dim: 2, species: vec![1; n], states: vec![0; n], positions: vec![5.0; 2 * n] };
+        let molecules = Molecules { dim: 2, species: vec![1; n], states: vec![0; n], positions: vec![5.0; 2 * n], filaments: Vec::new() };
         let p = Projection::new(&s, &Camera::fit(&s), rect());
         let (_, drawn) = paint(&s, &molecules, &p, rect());
         assert!(drawn <= DRAW_LIMIT && drawn > DRAW_LIMIT / 2);
@@ -816,12 +893,13 @@ mod timing {
             species: vec!["A".into()],
             styles: vec![[MoleculeStyle { size: 0.3, color: [1.0, 0.0, 0.0] }; 6]],
             surfaces: Vec::new(),
+            filament_types: Vec::new(),
         };
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0));
         let projection = Projection::new(&scene, &Camera::fit(&scene), rect);
         for n in [10_000usize, 100_000, 300_000] {
             let positions = (0..3 * n).map(|i| ((i * 7919) % 10007) as f32 / 100.07).collect();
-            let molecules = Molecules { dim: 3, species: vec![1; n], states: vec![0; n], positions };
+            let molecules = Molecules { dim: 3, species: vec![1; n], states: vec![0; n], positions, filaments: Vec::new() };
             let start = std::time::Instant::now();
             let (mesh, drawn) = paint(&scene, &molecules, &projection, rect);
             println!("{n} molecules: {:.1} ms, {} vertices, {drawn} drawn", start.elapsed().as_secs_f64() * 1e3, mesh.vertices.len());

@@ -538,3 +538,47 @@ fn the_model_is_edited_saved_and_rerun() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), edited, "the edits were discarded");
     assert_eq!(harness.state().model_text(), Some(MODEL));
 }
+
+/// A straight red filament across the middle of a white system, and a
+/// second filament type that isn't drawn.
+const FILAMENTS: &str = "dim 2\nboundaries 0 0 10\nboundaries 1 0 10\nbackground_color 1 1 1\nframe_thickness 0\n\
+time_start 0\ntime_stop 1\ntime_step 0.01\n\
+start_filament_type line\ncolor 1 0 0\nthickness 4\npolygon edge\nend_filament_type\n\
+start_filament_type hidden\ncolor 0 0 1\npolygon none\nend_filament_type\n\
+start_filament line:f1\nfirst_segment 2 5  3 0\nadd_segment 3 0\nend_filament\n\
+start_filament hidden:f2\nfirst_segment 2 2  6 0\nend_filament\nend_file\n";
+
+#[test]
+fn filaments_are_drawn() {
+    let _turn = turn();
+    let path = model_file("filaments");
+    std::fs::write(&path, FILAMENTS).unwrap();
+    let mut harness = window(Some(path));
+    wait_for(&mut harness, "loading", |app| app.view().status == Status::Ready);
+    let view = harness.state().view().clone();
+    let scene = view.scene.clone().unwrap();
+    let names: Vec<&str> = scene.filament_types.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["line", "hidden"]);
+    assert_eq!((scene.filament_types[0].mode, scene.filament_types[0].thickness, scene.filament_types[1].mode), (2, 4.0, 0));
+    let filaments = &view.molecules.filaments;
+    assert_eq!(filaments.len(), 2);
+    assert_eq!((filaments[0].kind, filaments[0].nodes.len()), (0, 3));
+    assert_eq!(filaments[0].nodes[2], [8.0, 5.0, 0.0]);
+
+    // the system is 10 units across in 90% of the view
+    let rect = harness.state().viewer().rect();
+    let unit = rect.width().min(rect.height()) * 0.9 / 10.0;
+    let at = |x: f32, y: f32| rect.center() + egui::vec2((x - 5.0) * unit, (5.0 - y) * unit);
+    let image = harness.render().unwrap();
+    for x in [3.0, 5.0, 7.0] {
+        assert!(is_red(&image, at(x, 5.0)), "the filament passes through ({x}, 5)");
+    }
+    assert!(is_white(&image, at(1.0, 5.0)), "it starts at x = 2");
+    assert!(is_white(&image, at(5.0, 2.0)), "the hidden type isn't drawn");
+    screenshot(&mut harness, "filaments");
+
+    // filaments are read again as the simulation runs
+    harness.state_mut().command(Command::Step);
+    wait_for(&mut harness, "a step", |app| app.view().steps == 1);
+    assert_eq!(harness.state().view().molecules.filaments.len(), 2);
+}

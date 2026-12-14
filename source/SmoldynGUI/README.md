@@ -84,10 +84,12 @@ The icon is `macos/icon.png`, drawn by `macos/make-icon.py` (which needs Pillow)
 - The **View** tab draws the simulation with the colors, sizes and surface
   styles from the configuration file, as Smoldyn's own graphics do: molecules
   are dots sized in pixels for `graphics opengl`, and spheres sized in system
-  units for `opengl_good` and `opengl_better`. Drag to turn a 3D view (or to
-  move a 1D or 2D one), right-drag to move a 3D view, scroll to zoom, and
-  double-click to return to the starting view. Above 300,000 molecules, an
-  even sample is drawn.
+  units for `opengl_good` and `opengl_better`. Filaments are drawn as
+  Smoldyn draws them: as lines and points in 2D, and in 3D as tubes (for
+  `polygon face`), lines or points; as in Smoldyn, filaments in 1D aren't
+  drawn. Drag to turn a 3D view (or to move a 1D or 2D one), right-drag to
+  move a 3D view, scroll to zoom, and double-click to return to the starting
+  view. Above 300,000 molecules, an even sample is drawn.
 - The **Parameters** card has a slider for the diffusion coefficient of each
   species in solution and the rate of each reaction that the file gives as a
   rate. Changes take effect at the next time step, also while running, and are

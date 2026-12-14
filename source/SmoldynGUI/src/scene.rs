@@ -95,6 +95,28 @@ pub struct Surface {
     pub panels: Vec<Panel>,
 }
 
+/// How the filaments of one type are drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilamentStyle {
+    pub name: String,
+    /// Bit flags from [`draw`]; 0 means not drawn.
+    pub mode: u8,
+    /// Line width and point size in pixels; for faces in 3D, the radius of
+    /// the tube in system units.
+    pub thickness: f32,
+    /// Red, green, blue, alpha, from 0 to 1.
+    pub color: [f32; 4],
+}
+
+/// One filament at one moment.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Filament {
+    /// Index into [`Scene::filament_types`].
+    pub kind: usize,
+    /// The nodes from the minus end to the plus end, padded with zeros to 3 values.
+    pub nodes: Vec<[f32; 3]>,
+}
+
 /// The parts of a simulation that the view draws and that don't change while
 /// it runs.
 #[derive(Clone, PartialEq)]
@@ -114,6 +136,8 @@ pub struct Scene {
     /// Styles for each species and state: `styles[i - 1][state]`.
     pub styles: Vec<[MoleculeStyle; 6]>,
     pub surfaces: Vec<Surface>,
+    /// Filament types, whose filaments are in [`Molecules::filaments`].
+    pub filament_types: Vec<FilamentStyle>,
 }
 
 impl Scene {
@@ -132,7 +156,7 @@ impl std::fmt::Debug for Scene {
     }
 }
 
-/// The molecules at one moment.
+/// The molecules, and the filaments, at one moment.
 #[derive(Clone, Default, PartialEq)]
 pub struct Molecules {
     /// Number of spatial dimensions, so the number of positions per molecule.
@@ -143,6 +167,8 @@ pub struct Molecules {
     pub states: Vec<u8>,
     /// Positions, `dim` values per molecule.
     pub positions: Vec<f32>,
+    /// The filaments, which move and grow like molecules.
+    pub filaments: Vec<Filament>,
 }
 
 impl Molecules {
@@ -183,7 +209,7 @@ impl Molecules {
 
 impl std::fmt::Debug for Molecules {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Molecules {{ {} in {}D }}", self.len(), self.dim)
+        write!(f, "Molecules {{ {} in {}D, {} filaments }}", self.len(), self.dim, self.filaments.len())
     }
 }
 
@@ -193,7 +219,7 @@ mod tests {
 
     #[test]
     fn usual_states_follow_the_molecules() {
-        let m = Molecules { dim: 1, species: vec![1, 1, 2, 2, 2, 1], states: vec![0, 1, 1, 1, 0, 1], positions: vec![0.0; 6] };
+        let m = Molecules { dim: 1, species: vec![1, 1, 2, 2, 2, 1], states: vec![0, 1, 1, 1, 0, 1], positions: vec![0.0; 6], filaments: Vec::new() };
         assert_eq!(m.usual_states(3), vec![1, 1, 0]);
         assert_eq!(m.counts(3), vec![3, 3, 0]);
     }

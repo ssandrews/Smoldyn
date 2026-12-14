@@ -138,6 +138,19 @@ unsafe extern "C" {
         color: *mut c_double,
     ) -> c_int;
     pub fn smolGetPanelCount(sim: SimPtr, surface: *const c_char, panelshape: c_int) -> c_int;
+
+    pub fn smolGetFilamentTypeCount(sim: SimPtr) -> c_int;
+    pub fn smolGetFilamentTypeName(sim: SimPtr, typeindex: c_int, filtype: *mut c_char) -> *mut c_char;
+    pub fn smolGetFilamentTypeStyle(
+        sim: SimPtr,
+        filtype: *const c_char,
+        mode: *mut c_int,
+        thickness: *mut c_double,
+        color: *mut c_double,
+        shininess: *mut c_double,
+    ) -> c_int;
+    pub fn smolGetFilamentCount(sim: SimPtr, filtype: *const c_char) -> c_int;
+    pub fn smolGetFilamentNodes(sim: SimPtr, filtype: *const c_char, filindex: c_int, nodes: *mut c_double, maxnodes: c_int) -> c_int;
     pub fn smolGetPanelParams(
         sim: SimPtr,
         surface: *const c_char,
