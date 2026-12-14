@@ -99,6 +99,7 @@ int scmdsetfroot(cmdssptr cmds,const char *root);
 int scmdsetfnames(cmdssptr cmds,char *str,int append);
 int scmdsetfsuffix(cmdssptr cmds,const char *fname,int i);
 int scmdopenfiles(cmdssptr cmds,int overwrite);
+void scmdcatfname(cmdssptr cmds,int fid,char *str);
 int scmdoverwrite(cmdssptr cmds,char *line2);
 int scmdincfile(cmdssptr cmds,char *line2);
 int scmdgetfptr(cmdssptr cmds,char *line2,int outstyle,FILE **fptrptr,int *dataidptr);

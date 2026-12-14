@@ -1,0 +1,37 @@
+[package]
+name = "smoldyn-gui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Graphical interface for Smoldyn, which runs simulations through Libsmoldyn"
+license = "LGPL-3.0-only"
+publish = false
+build = "build.rs"
+
+[lib]
+name = "smoldyn_gui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "smoldyn-gui"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+egui = "0.37"
+egui-elegance = "0.21"
+egui_plot = "0.38"
+directories = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rfd = "0.17"
+
+[build-dependencies]
+cmake = "0.1"
+
+[dev-dependencies]
+egui_kittest = { version = "0.37", features = ["wgpu", "snapshot"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[profile.release]
+lto = "thin"

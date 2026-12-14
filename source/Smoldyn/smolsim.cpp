@@ -2552,7 +2552,7 @@ int simInitAndLoad(const char *fileroot,const char *filename,simptr *smptr,const
 		CHECKMEM(strloadmathfunctions()==0);
 		CHECKMEM(strunits(NULL,NULL,0,NULL,"initialize")==0);
 		CHECKMEM(loadsmolfunctions(sim)==0);
-		er=loadsim(sim,fileroot,filename,NULL);		// load sim
+		er=loadsim(sim,fileroot,filename,flags);		// load sim; NULL flags would replace sim->flags with the global SimFlags
 		CHECK(!er);
 		simLog(sim,2," Loaded file successfully\n"); }
 
@@ -2773,9 +2773,12 @@ int smolsimulate(simptr sim) {
 	int er;
 
 	er=0;
-	simLog(sim,2,"Simulating\n");
 	sim->clockstt=time(NULL);
-	er=simdocommands(sim);
+	if(!sim->cmds || sim->cmds->iter==0) {		// start of the simulation
+		simLog(sim,2,"Simulating\n");
+		er=simdocommands(sim); }
+	else																			// continuing, as with smolRunTimeStep or smolRunSimUntil; the commands
+		er=molsort(sim,0)?6:0;									// for this time already ran at the end of the previous time step
 	if(!er)
 		while((er=simulatetimestep(sim))==0);
 	if(er!=10) {

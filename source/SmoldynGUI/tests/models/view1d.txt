@@ -1,0 +1,27 @@
+# 1D view test
+dim 1
+boundaries 0 0 20
+species A B
+difc A 1
+difc B 1
+color A 0.85 0.1 0.1
+color B 0 0.55 0
+display_size A 6
+display_size B 6
+graphics opengl
+time_start 0
+time_stop 10
+time_step 0.01
+random_seed 5
+start_surface walls
+action both all reflect
+color front 0.1 0.2 0.9
+color back 1 0.55 0
+thickness 3
+polygon both edge
+panel rect +0 6
+panel sphere 14 3
+end_surface
+mol 30 A 3
+mol 30 B 14
+end_file
