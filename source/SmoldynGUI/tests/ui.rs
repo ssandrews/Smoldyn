@@ -407,10 +407,11 @@ fn settings_recent_files_examples_and_export() {
     std::fs::create_dir_all(&dir).unwrap();
     let settings = dir.join("settings.json");
     let copies = dir.join("copies");
-    std::fs::write(&settings, format!("{{\"examples_copy\": {:?}}}", copies)).unwrap();
+    std::fs::write(&settings, format!("{{\"examples_copy\": {:?}, \"speed\": 10.0}}", copies)).unwrap();
 
     // an example opens as a copy, through the menus
     let mut harness = window_with_settings(settings.clone());
+    harness.get_by_label("10 steps/s"); // the saved speed limit
     harness.get_by_label("Examples").click();
     harness.run_steps(2);
     harness.get_by_label("S2_config").click();

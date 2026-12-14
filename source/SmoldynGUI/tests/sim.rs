@@ -202,6 +202,38 @@ fn runner_pause_stops_running() {
 }
 
 #[test]
+fn runner_limits_its_speed() {
+    let _turn = turn();
+    let path = write_model("speed", &MODEL.replace("time_stop 1", "time_stop 100000"));
+    let runner = Runner::start(|| {});
+    runner.send(Command::Load(path));
+    wait_for(&runner, "loading", |v| v.status == Status::Ready);
+    runner.send(Command::SetSpeed(Some(20.0)));
+    runner.send(Command::Run);
+    let start = Instant::now();
+    std::thread::sleep(Duration::from_millis(1000));
+    let (steps, elapsed) = (runner.view().steps, start.elapsed().as_secs_f64());
+    // one step at the start, then one every 50 ms
+    let expected = 1.0 + 20.0 * elapsed;
+    assert!((steps as f64 - expected).abs() <= 3.0, "{steps} steps in {elapsed} s");
+    let shown = runner.view().steps_per_second;
+    assert!((shown - 20.0).abs() < 4.0, "shown speed {shown}");
+
+    // a command is handled at once, not at the next step
+    runner.send(Command::SetSpeed(Some(1.0)));
+    std::thread::sleep(Duration::from_millis(100));
+    let slow = runner.view().steps;
+    runner.send(Command::Pause);
+    let paused = wait_for(&runner, "pause", |v| v.status == Status::Paused);
+    assert!(paused.steps <= slow + 1);
+
+    // and full speed again
+    runner.send(Command::SetSpeed(None));
+    runner.send(Command::Run);
+    wait_for(&runner, "full speed", |v| v.steps > paused.steps + 1000);
+}
+
+#[test]
 fn runner_reports_load_failures() {
     let _turn = turn();
     let path = write_model("runner-bad", "dim 2\nnot_a_statement\nend_file\n");

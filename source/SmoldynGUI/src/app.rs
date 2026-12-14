@@ -69,6 +69,18 @@ struct UnsavedRequest {
     open: bool,
 }
 
+/// The speed limits the Speed slider offers, in time steps per second. The
+/// slider's last position, after these, is full speed.
+pub const SPEEDS: [f64; 10] = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0];
+
+/// The Speed slider's position for a speed limit.
+fn speed_index(speed: Option<f64>) -> usize {
+    match speed {
+        None => SPEEDS.len(),
+        Some(s) => (0..SPEEDS.len()).min_by(|&a, &b| (SPEEDS[a].ln() - s.ln()).abs().total_cmp(&(SPEEDS[b].ln() - s.ln()).abs())).unwrap_or(0),
+    }
+}
+
 /// Most files listed by name in the replace-files dialog.
 const LISTED_FILES: usize = 8;
 
@@ -121,6 +133,8 @@ pub struct SmoldynApp {
     unsaved: Option<UnsavedRequest>,
     /// Set once the window may close without asking about unsaved edits.
     closing: bool,
+    /// The speed limit last sent to the simulation thread.
+    sent_speed: Option<Option<f64>>,
 }
 
 /// The tab that shows the simulation.
@@ -159,6 +173,7 @@ impl SmoldynApp {
             replace_allowed: None,
             unsaved: None,
             closing: false,
+            sent_speed: None,
         };
         if let Some(file) = file {
             app.open(file);
@@ -404,6 +419,10 @@ impl SmoldynApp {
         let theme = if self.settings.dark { Theme::slate() } else { Theme::frost() };
         theme.clone().install(&ctx);
         self.refresh();
+        if self.sent_speed != Some(self.settings.speed) {
+            self.sent_speed = Some(self.settings.speed);
+            self.runner.send(Command::SetSpeed(self.settings.speed));
+        }
         self.handle_input(&ctx);
         self.update_title(&ctx);
 
@@ -877,6 +896,14 @@ impl SmoldynApp {
             if reset.on_hover_text("Reload the file and start over (⌘R)").clicked() {
                 self.command(Command::Reset);
             }
+            ui.add_space(12.0);
+            let mut index = speed_index(self.settings.speed);
+            let hint = "Run at full speed, or slowly enough to watch: at most this many time steps per second";
+            ui.label(RichText::new("Speed").color(theme.palette.text_muted)).on_hover_text(hint);
+            ui.add(elegance::Slider::new(&mut index, 0..=SPEEDS.len()).step(1.0).show_value(false).desired_width(110.0)).on_hover_text(hint);
+            self.settings.speed = SPEEDS.get(index).copied();
+            let value = self.settings.speed.map_or("Full".to_string(), |s| format!("{s} steps/s"));
+            ui.add_sized([86.0, ui.available_height()], egui::Label::new(RichText::new(value).color(theme.palette.text)).halign(egui::Align::LEFT));
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let theme_label = if self.settings.dark { "Light theme" } else { "Dark theme" };

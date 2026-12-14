@@ -72,6 +72,10 @@ The icon is `macos/icon.png`, drawn by `macos/make-icon.py` (which needs Pillow)
   and **Show model** brings it back; a load error shows it too.
 - **Run/Pause** (Space) and **Step** (→) run the simulation, except while
   typing in the editor; **Reset** (⌘R) rereads the file and starts over.
+- The **Speed** slider runs the simulation at full speed, or slowly enough to
+  watch: at most 1, 2, 5, 10, 20, 50, 100, 200, 500 or 1000 time steps per
+  second of real time. It can be changed while running. The Simulation card
+  shows the speed reached.
 - Output files named in the configuration file are written as they would be
   from the command line. If running would replace existing files, the window
   lists them and asks first; files declared with `append_files` are added to,
@@ -101,8 +105,8 @@ The icon is `macos/icon.png`, drawn by `macos/make-icon.py` (which needs Pillow)
 - Load errors scroll the editor to the line that Smoldyn could not read and
   highlight it, until that text is edited.
 - The log shows Smoldyn's output; **Show details** adds its verbose output.
-- The theme, Show details, Log scale, whether the model is shown, and recent
-  files are saved between sessions, in `settings.json` in the user's
+- The theme, Show details, Log scale, whether the model is shown, the speed,
+  and recent files are saved between sessions, in `settings.json` in the user's
   configuration folder (`~/Library/Application Support/org.Smoldyn.Smoldyn-GUI`
   on macOS).
 

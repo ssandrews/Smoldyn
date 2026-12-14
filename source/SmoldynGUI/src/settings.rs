@@ -17,6 +17,8 @@ pub struct Settings {
     pub log_counts: bool,
     /// Whether the window shows the model editor.
     pub show_model: bool,
+    /// Most time steps per second while running; `None` is full speed.
+    pub speed: Option<f64>,
     /// Recently opened configuration files, newest first.
     pub recent: Vec<PathBuf>,
     /// Where examples are copied to before opening, so their output files
@@ -25,7 +27,7 @@ pub struct Settings {
 }
 
 impl Default for Settings {
-    fn default() -> Settings { Settings { dark: true, show_details: false, log_counts: false, show_model: true, recent: Vec::new(), examples_copy: None } }
+    fn default() -> Settings { Settings { dark: true, show_details: false, log_counts: false, show_model: true, speed: None, recent: Vec::new(), examples_copy: None } }
 }
 
 impl Settings {

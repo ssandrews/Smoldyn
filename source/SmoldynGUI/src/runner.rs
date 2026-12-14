@@ -33,6 +33,9 @@ pub enum Command {
     Step,
     /// Change a parameter from the next time step on.
     SetParameter { kind: ParamKind, name: String, value: f64 },
+    /// Limit running to this many time steps per second of real time, so
+    /// the simulation can be watched; `None` runs at full speed.
+    SetSpeed(Option<f64>),
 }
 
 /// The state of the simulation.
@@ -143,6 +146,10 @@ impl Runner {
             view: View::default(),
             files_open: false,
             buffer: MoleculeBuffer::default(),
+            speed: None,
+            next_step: Instant::now(),
+            rate_since: Instant::now(),
+            rate_steps: 0,
         };
         let thread = std::thread::Builder::new()
             .name("smoldyn".into())
@@ -190,14 +197,35 @@ struct Worker {
     view: View,
     files_open: bool,
     buffer: MoleculeBuffer,
+    /// Most time steps per second while running; `None` is full speed.
+    speed: Option<f64>,
+    /// When the next time step is due, under a speed limit.
+    next_step: Instant,
+    /// Start of the period over which the speed is measured.
+    rate_since: Instant,
+    /// Time steps run since `rate_since`.
+    rate_steps: u64,
 }
+
+/// The shortest period over which the speed shown is measured, so that slow
+/// runs, with a step or two per frame, show a steady number.
+const RATE_PERIOD: Duration = Duration::from_millis(500);
 
 impl Worker {
     fn run(mut self, commands: Receiver<Command>) {
         loop {
             let running = self.view.status == Status::Running;
-            // wait for a command while idle; while running, take all waiting commands between frames
+            // wait for a command while idle; while running, take all waiting
+            // commands between frames, waiting for them until the next step is due
             if running {
+                let wait = self.next_step.saturating_duration_since(Instant::now());
+                if !wait.is_zero() {
+                    match commands.recv_timeout(wait) {
+                        Ok(c) => self.handle(c),
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => return self.stop(),
+                    }
+                }
                 loop {
                     match commands.try_recv() {
                         Ok(c) => self.handle(c),
@@ -212,7 +240,7 @@ impl Worker {
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
             }
-            if self.view.status == Status::Running {
+            if self.view.status == Status::Running && Instant::now() >= self.next_step {
                 self.run_frame();
             }
         }
@@ -234,8 +262,15 @@ impl Worker {
             Command::Run => {
                 if self.view.status.can_step() {
                     self.view.status = Status::Running;
+                    self.next_step = Instant::now();
+                    self.restart_rate();
                     self.publish();
                 }
+            }
+            Command::SetSpeed(speed) => {
+                self.speed = speed.filter(|s| *s > 0.0 && s.is_finite());
+                self.next_step = Instant::now();
+                self.restart_rate();
             }
             Command::Pause => {
                 if self.view.status == Status::Running {
@@ -296,16 +331,41 @@ impl Worker {
         self.publish();
     }
 
-    /// Runs time steps for one frame, then publishes.
+    /// Runs time steps for one frame, or those that are due under a speed
+    /// limit, then publishes.
     fn run_frame(&mut self) {
         let start = Instant::now();
-        let mut steps = 0u64;
+        let interval = self.speed.map(|s| Duration::from_secs_f64(1.0 / s));
         while self.view.status == Status::Running && start.elapsed() < FRAME {
+            if let Some(interval) = interval {
+                if Instant::now() < self.next_step {
+                    break;
+                }
+                self.next_step += interval;
+            }
             self.step();
-            steps += 1;
+            self.rate_steps += 1;
         }
-        self.view.steps_per_second = steps as f64 / start.elapsed().as_secs_f64().max(1e-9);
+        if interval.is_some() && self.next_step + FRAME < Instant::now() {
+            self.next_step = Instant::now(); // slower than the limit: don't rush to catch up later
+        }
+        let elapsed = self.rate_since.elapsed();
+        if elapsed >= RATE_PERIOD {
+            self.view.steps_per_second = self.rate_steps as f64 / elapsed.as_secs_f64().max(1e-9);
+            self.rate_since = Instant::now();
+            self.rate_steps = 0;
+        } else if self.view.steps_per_second == 0.0 {
+            // a first estimate: one frame is too short to measure a limited speed
+            self.view.steps_per_second = self.speed.unwrap_or(self.rate_steps as f64 / elapsed.as_secs_f64().max(1e-9));
+        }
         self.publish();
+    }
+
+    /// Starts measuring the speed again, as when running starts or the limit changes.
+    fn restart_rate(&mut self) {
+        self.rate_since = Instant::now();
+        self.rate_steps = 0;
+        self.view.steps_per_second = 0.0;
     }
 
     /// Runs one time step and updates the status. At the end, or on failure,
