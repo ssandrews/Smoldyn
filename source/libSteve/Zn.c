@@ -30,11 +30,16 @@ int *printZV(int *c,int n) {
   return c; }
 
 
+/* Zn_vect2csvstring writes the n values of c into string, separated by
+commas. string needs room for ZNCSVCHAR characters; longer output is cut
+short. */
+#define ZNCSVCHAR 256
 char *Zn_vect2csvstring(int *c,int n,char *string) {
   int i;
 
-	if(n>0) snprintf(string, n*sizeof(string),"%i",c[0]);
-  for(i=1;i<n;i++) snprintf(string+strlen(string),sizeof(string)-strlen(string),",%i",c[i]);
+	string[0]='\0';
+	if(n>0) snprintf(string,ZNCSVCHAR,"%i",c[0]);
+  for(i=1;i<n;i++) snprintf(string+strlen(string),ZNCSVCHAR-strlen(string),",%i",c[i]);
   return string; }
 
 

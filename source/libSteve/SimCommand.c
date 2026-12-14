@@ -53,7 +53,7 @@ void scmdcatfname(cmdssptr cmds,int fid,char *str) {
 		min=STRCHAR-strlen(str)<(unsigned int)(dot-cmds->fname[fid])?STRCHAR-strlen(str):(unsigned int)(dot-cmds->fname[fid]);
 		strncat(str,cmds->fname[fid],min); }
 	else strncat(str,cmds->fname[fid],STRCHAR);
-	if(cmds->fsuffix[fid] && STRCHAR-strlen(str)>4) snprintf(str+strlen(str),sizeof(str)-strlen(str),"_%03i",cmds->fsuffix[fid]);
+	if(cmds->fsuffix[fid] && STRCHAR-strlen(str)>4) snprintf(str+strlen(str),STRCHAR-strlen(str),"_%03i",cmds->fsuffix[fid]);
 	if(dot) strncat(str,dot,STRCHAR-strlen(str));
 	return; }
 
