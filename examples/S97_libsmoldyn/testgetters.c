@@ -257,6 +257,84 @@ static void testchanges(void) {
 	return; }
 
 
+static const char *FilamentText=
+	"dim 2\n"
+	"boundaries x -2 2 r\n"
+	"boundaries y -2 2 r\n"
+	"time_start 0\n"
+	"time_stop 1\n"
+	"time_step 0.01\n"
+	"start_filament_type plain\n"
+	"color blue\n"
+	"thickness 3\n"
+	"polygon ve\n"
+	"end_filament_type\n"
+	"start_filament_type empty\n"
+	"color 1 0 0 0.5\n"
+	"polygon face\n"
+	"end_filament_type\n"
+	"start_filament plain:f1\n"
+	"first_segment 0 0  1 0\n"
+	"add_segment 1 1\n"
+	"add_segment 1 1\n"
+	"end_filament\n"
+	"end_file\n";
+
+
+/* testfilaments tests the filament getters on a 2D model with two filament
+types, one of which has a filament of 3 segments. */
+static void testfilaments(void) {
+	const char *filename="testgetters_filaments.txt";
+	FILE *fptr;
+	simptr sim;
+	char name[STRCHAR];
+	enum DrawMode mode;
+	double thickness,color[4],shiny,nodes[8*2];
+	int n;
+
+	fptr=fopen(filename,"w");
+	if(!fptr) return;
+	fputs(FilamentText,fptr);
+	fclose(fptr);
+	sim=smolPrepareSimFromFile(NULL,filename,"qt");
+	remove(filename);
+	CHECK(sim!=NULL);
+	if(!sim) return;
+
+	CHECK(smolGetFilamentTypeCount(sim)==2);
+	CHECK(smolGetFilamentTypeName(sim,0,name)!=NULL && !strcmp(name,"plain"));
+	CHECK(smolGetFilamentTypeName(sim,1,name)!=NULL && !strcmp(name,"empty"));
+	CHECK(smolGetFilamentTypeName(sim,2,name)==NULL);
+	CHECK(smolGetFilamentTypeStyle(sim,"plain",&mode,&thickness,color,&shiny)==ECok);
+	CHECK(mode==DMve && CLOSE(thickness,3));
+	CHECK(CLOSE(color[0],0) && CLOSE(color[1],0) && CLOSE(color[2],1) && CLOSE(color[3],1));
+	CHECK(smolGetFilamentTypeStyle(sim,"empty",&mode,NULL,color,NULL)==ECok);
+	CHECK(mode==DMface && CLOSE(color[0],1) && CLOSE(color[3],0.5));
+	CHECK(smolGetFilamentTypeStyle(sim,"nothing",&mode,NULL,NULL,NULL)==ECnonexist);
+
+	CHECK(smolGetFilamentCount(sim,"plain")==1);
+	CHECK(smolGetFilamentCount(sim,"empty")==0);
+	CHECK(smolGetFilamentCount(sim,"nothing")==(int)ECnonexist);
+	CHECK(smolGetFilamentNodes(sim,"plain",0,NULL,0)==4);
+	n=smolGetFilamentNodes(sim,"plain",0,nodes,8);
+	CHECK(n==4);
+	CHECK(CLOSE(nodes[0],0) && CLOSE(nodes[1],0) && CLOSE(nodes[2],1) && CLOSE(nodes[3],0));
+	CHECK(CLOSE(hypot(nodes[4]-nodes[2],nodes[5]-nodes[3]),1));			// segments of length 1
+	CHECK(CLOSE(hypot(nodes[6]-nodes[4],nodes[7]-nodes[5]),1));
+	CHECK(smolGetFilamentNodes(sim,"plain",1,nodes,8)==(int)ECbounds);
+	CHECK(smolGetFilamentNodes(sim,"plain",-1,nodes,8)==(int)ECbounds);
+
+	CHECK(smolRunTimeStep(sim)==ECok);
+	CHECK(smolGetFilamentNodes(sim,"plain",0,nodes,8)==4);
+	smolFreeSim(sim);
+
+	sim=smolNewSim(2,(double[]){0,0},(double[]){1,1});
+	CHECK(smolGetFilamentTypeCount(sim)==0);
+	CHECK(smolGetFilamentCount(sim,"plain")==(int)ECnonexist);
+	smolFreeSim(sim);
+	return; }
+
+
 static void testdefaults(void) {
 	simptr sim;
 	double low[2]={-1,-2},high[2]={3,4},lowout[2],highout[2],color[4],thickness;
@@ -337,6 +415,7 @@ int main(void) {
 
 	testdefaults();
 	testchanges();
+	testfilaments();
 
 	smolSetLogCallback(NULL,NULL);
 	if(Failures) {

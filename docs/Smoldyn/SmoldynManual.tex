@@ -5751,6 +5751,45 @@ Sets whether molecules of species \ttt{species} (which may be ``all'') that leav
 
 \end{description}
 
+% Section: Filaments
+\section{Filaments}
+
+These functions read the filaments in a simulation, which is useful for drawing them. Filament types are numbered from 0, as are the filaments of each type.
+
+\begin{description}
+
+\item[GetFilamentTypeCount]
+\hfill \\
+C/C++: \ttt{int smolGetFilamentTypeCount(simptr sim)}\\
+Python: N/A\\
+Returns the number of filament types, or an error code cast as an integer. Filament type indices run from 0 to one less than this number, for use with \ttt{smolGetFilamentTypeName}.
+
+\item[GetFilamentTypeName]
+\hfill \\
+C/C++: \ttt{char* smolGetFilamentTypeName(simptr sim, int typeindex, char *filtype)}\\
+Python: N/A\\
+Copies the name of filament type number \ttt{typeindex} into \ttt{filtype}, which needs to have room for \ttt{STRCHAR} characters, and returns \ttt{filtype}. Returns \ttt{NULL} on failure.
+
+\item[GetFilamentTypeStyle]
+\hfill \\
+C/C++: \ttt{enum ErrorCode smolGetFilamentTypeStyle(simptr sim, const char *filtype, enum DrawMode *mode, double *thickness, double *color, double *shininess)}\\
+Python: N/A\\
+Returns the drawing style of filament type \ttt{filtype}, as set with the \ttt{polygon}, \ttt{thickness}, \ttt{color}, and \ttt{shininess} statements in its filament type block. \ttt{mode} is the drawing mode; \ttt{thickness} is the line width or point size in pixels for edges and vertices, and also the radius in system units of the cylinders that Smoldyn draws for faces in 3D; and \ttt{color} is filled with the 4-value color. Enter any pointer as \ttt{NULL} if that value isn't wanted.
+
+\item[GetFilamentCount]
+\hfill \\
+C/C++: \ttt{int smolGetFilamentCount(simptr sim, const char *filtype)}\\
+Python: N/A\\
+Returns the number of filaments of type \ttt{filtype}, or an error code cast as an integer. This number can change as a simulation runs, as filaments are created or removed.
+
+\item[GetFilamentNodes]
+\hfill \\
+C/C++: \ttt{int smolGetFilamentNodes(simptr sim, const char *filtype, int filindex, double *nodes, int maxnodes)}\\
+Python: N/A\\
+Returns the number of nodes of filament number \ttt{filindex} of type \ttt{filtype}, which is one more than its number of segments, or 0 if it has no segments. Errors are returned as the error code cast as an integer. If \ttt{nodes} isn't \ttt{NULL}, it is filled with the positions of up to \ttt{maxnodes} nodes, from the minus end to the plus end, as one row of \ttt{dim} values per node. To read every node, call this first with \ttt{nodes} equal to \ttt{NULL} to learn how many there are.
+
+\end{description}
+
 % Section: BioNetGen
 \section{BioNetGen}
 

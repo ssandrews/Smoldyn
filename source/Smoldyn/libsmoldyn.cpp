@@ -3438,6 +3438,98 @@ extern CSTRING enum ErrorCode smolSetLatticeMakeParticle(simptr sim,const char *
 
 
 /******************************************************************************/
+/********************************** Filaments *********************************/
+/******************************************************************************/
+
+
+/* smolgetfiltype. Returns the filament type named filtype, or NULL if it
+doesn't exist, after setting the error. */
+static filamenttypeptr smolgetfiltype(simptr sim,const char *filtype,const char *funcname) {
+	int ft;
+
+	LCHECK(sim,funcname,ECmissing,"missing sim");
+	LCHECK(filtype,funcname,ECmissing,"missing filament type");
+	LCHECK(sim->filss && sim->filss->ntype,funcname,ECnonexist,"no filament types defined");
+	ft=stringfind(sim->filss->ftnames,sim->filss->ntype,filtype);
+	LCHECK(ft>=0,funcname,ECnonexist,"filament type not found");
+	return sim->filss->filtypes[ft];
+ failure:
+	return NULL; }
+
+
+/* smolGetFilamentTypeCount */
+extern CSTRING int smolGetFilamentTypeCount(simptr sim) {
+	const char *funcname="smolGetFilamentTypeCount";
+
+	LCHECK(sim,funcname,ECmissing,"missing sim");
+	return sim->filss?sim->filss->ntype:0;
+ failure:
+	return (int)Liberrorcode; }
+
+
+/* smolGetFilamentTypeName */
+extern CSTRING char *smolGetFilamentTypeName(simptr sim,int typeindex,char *filtype) {
+	const char *funcname="smolGetFilamentTypeName";
+
+	LCHECK(sim,funcname,ECmissing,"missing sim");
+	LCHECK(typeindex>=0,funcname,ECbounds,"invalid filament type index");
+	LCHECK(filtype,funcname,ECmissing,"missing filtype");
+	LCHECK(sim->filss && sim->filss->ntype,funcname,ECnonexist,"no filament types defined");
+	LCHECK(typeindex<sim->filss->ntype,funcname,ECnonexist,"filament type does not exist");
+	strcpy(filtype,sim->filss->ftnames[typeindex]);
+	return filtype;
+ failure:
+	return NULL; }
+
+
+/* smolGetFilamentTypeStyle */
+extern CSTRING enum ErrorCode smolGetFilamentTypeStyle(simptr sim,const char *filtype,enum DrawMode *mode,double *thickness,double *color,double *shininess) {
+	const char *funcname="smolGetFilamentTypeStyle";
+	filamenttypeptr type;
+	int c;
+
+	type=smolgetfiltype(sim,filtype,funcname);
+	if(!type) return Liberrorcode;
+	if(mode) *mode=type->drawmode;
+	if(thickness) *thickness=type->edgepts;
+	if(color)
+		for(c=0;c<4;c++) color[c]=type->color[c];
+	if(shininess) *shininess=type->shiny;
+	return ECok; }
+
+
+/* smolGetFilamentCount */
+extern CSTRING int smolGetFilamentCount(simptr sim,const char *filtype) {
+	const char *funcname="smolGetFilamentCount";
+	filamenttypeptr type;
+
+	type=smolgetfiltype(sim,filtype,funcname);
+	if(!type) return (int)Liberrorcode;
+	return type->nfil; }
+
+
+/* smolGetFilamentNodes */
+extern CSTRING int smolGetFilamentNodes(simptr sim,const char *filtype,int filindex,double *nodes,int maxnodes) {
+	const char *funcname="smolGetFilamentNodes";
+	filamenttypeptr type;
+	filamentptr fil;
+	int n,d,nnode;
+
+	type=smolgetfiltype(sim,filtype,funcname);
+	if(!type) return (int)Liberrorcode;
+	LCHECK(filindex>=0 && filindex<type->nfil,funcname,ECbounds,"filament index out of range");
+	LCHECK(maxnodes>=0,funcname,ECbounds,"maxnodes cannot be negative");
+	fil=type->fillist[filindex];
+	nnode=fil->nseg>0?fil->nseg+1:0;
+	if(nodes)
+		for(n=0;n<nnode && n<maxnodes;n++)
+			for(d=0;d<sim->dim;d++) nodes[n*sim->dim+d]=fil->nodes[n][d];
+	return nnode;
+ failure:
+	return (int)Liberrorcode; }
+
+
+/******************************************************************************/
 /********************************** BioNetGen *********************************/
 /******************************************************************************/
 

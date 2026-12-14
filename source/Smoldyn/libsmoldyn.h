@@ -219,6 +219,14 @@ enum ErrorCode smolAddLatticeReaction(simptr sim,const char *lattice,const char 
 enum ErrorCode smolAddLatticeSurface(simptr sim,const char *lattice,const char *surface);
 enum ErrorCode smolSetLatticeMakeParticle(simptr sim,const char *lattice,enum PanelFace face,const char *species,int makeparticle);
 
+/************************************ Filaments ***********************************/
+
+int            smolGetFilamentTypeCount(simptr sim);
+char*          smolGetFilamentTypeName(simptr sim,int typeindex,char *filtype);
+enum ErrorCode smolGetFilamentTypeStyle(simptr sim,const char *filtype,enum DrawMode *mode,double *thickness,double *color,double *shininess);
+int            smolGetFilamentCount(simptr sim,const char *filtype);
+int            smolGetFilamentNodes(simptr sim,const char *filtype,int filindex,double *nodes,int maxnodes);
+
 /************************************ BioNetGen ***********************************/
 
 enum ErrorCode smolAddBNG(simptr sim,const char *bng);
