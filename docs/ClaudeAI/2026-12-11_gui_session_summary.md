@@ -50,9 +50,9 @@ the trait `StdError` is not implemented for `getrandom::Error`
 `getrandom` 0.3 implements `std::error::Error` only with its `std` feature.
 In the default build another dependency (via `rand`) turns that feature on, so
 the problem was hidden. The fix is one line in hwacha's `app/Cargo.toml`:
-`getrandom = { version = "0.3", features = ["std"] }`. This change was not
-committed, and it might be worth reporting upstream. hwacha was then built in
-release mode and copied to `/Applications`.
+`getrandom = { version = "0.3", features = ["std"] }`. It is a local build
+fix, left uncommitted on purpose, because the user isn't a hwacha developer.
+hwacha was then built in release mode and copied to `/Applications`.
 
 ## Part 2: the plan
 
@@ -436,7 +436,6 @@ over the one in `/Applications`, and checked as before.
   because it doesn't call `smolRunSim`.
 - Exporting the view to PNG, part of the original plan, was not done; only
   CSV export of the counts was.
-- The hwacha `getrandom` fix is uncommitted in the hwacha folder.
 - The CI results for the merge into `master` weren't checked from the
   session. The C tests had only been run on macOS.
 - Filament force arrows (`draw_force`), dashed filament lines (stipple), and
