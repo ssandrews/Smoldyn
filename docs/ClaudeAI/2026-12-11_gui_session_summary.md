@@ -8,11 +8,10 @@ modeled on hwacha's. The work went into `source/SmoldynGUI`, plus new
 Libsmoldyn functions and two Libsmoldyn bug fixes. After the five planned
 steps, the user asked for a model editor in the middle of the window, a
 button to hide it, a speed limit for watching simulations, and drawing of
-filaments. The Smoldyn changes are committed on the branch `gui-api`, in
-commits 637563d through 7cdbf82 (plus commits of this summary), which
-branches from `master` at 3bd63b5. The branch is pushed to
-github.com/ssandrews/Smoldyn but not merged; the user plans a pull request
-after some more changes.
+filaments. The Smoldyn changes were made on the branch `gui-api`, in commits
+637563d through 7cdbf82 (plus commits of this summary), which branched from
+`master` at 3bd63b5. At the end of the session they were merged into
+`master` and pushed (see Part 5).
 
 ## Working conventions used
 
@@ -351,6 +350,21 @@ visible. The button is disabled when no file is open.
 After each of these four GUI commits, `Smoldyn.app` was rebuilt and copied
 over the one in `/Applications`, and checked as before.
 
+## Part 5: merging into master (4831bbf, December 14)
+
+- The user asked to merge into `master` and open a pull request. A pull
+  request would itself do the merge, and the GitHub CLI (`gh`) isn't
+  installed, so Claude asked how to proceed. The user chose to merge
+  locally and push `master`, without a pull request and without waiting for
+  CI.
+- `gui-api` was merged with `git merge --no-ff`, giving the merge commit
+  4831bbf, which summarizes the branch: 20 commits, 35 files, about 10,850
+  lines added. `master` was pushed to github.com/ssandrews/Smoldyn, which
+  starts its Linux, macOS and Windows workflows. Claude couldn't watch them
+  without `gh`.
+- After checking that every commit on `gui-api` and `origin/gui-api` was in
+  `master`, the branch was deleted locally and on GitHub.
+
 ## Tests
 
 - 43 Rust tests pass (`cargo test` in `source/SmoldynGUI`), and clippy is
@@ -405,6 +419,8 @@ over the one in `/Applications`, and checked as before.
 - **First speed reading:** under a limit, one frame holds a step or two, so
   measuring over a single frame gave a huge number. The speed is now
   measured over half a second, and the limit is shown until then.
+- **Merge message:** `git merge -F -` doesn't read the message from standard
+  input as `git commit -F -` does; the message went in a file instead.
 - **Bundle script:** rsync with `--files-from` copied untracked files and
   ignored its excludes. The script now filters the `git ls-files` list with
   grep.
@@ -420,8 +436,9 @@ over the one in `/Applications`, and checked as before.
   CSV export of the counts was.
 - The hwacha `getrandom` fix is uncommitted in the hwacha folder.
 - `examples/S8_reactions/bireact/bireactABout.txt` is modified and
-  uncommitted.
-- The `gui-api` branch is not merged into `master`.
+  uncommitted, now in the `master` working tree.
+- The CI results for the merge into `master` weren't checked from the
+  session. The C tests had only been run on macOS.
 - Filament force arrows (`draw_force`), dashed filament lines (stipple), and
   the sequence letters Smoldyn draws beside 3D filaments are not drawn. None
   of the examples use the first two; force arrows would need another
