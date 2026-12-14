@@ -1,16 +1,18 @@
-# Claude Code session summary: a graphical interface for Smoldyn, December 11, 2026
+# Claude Code session summary: a graphical interface for Smoldyn, December 11–14, 2026
 
 This file summarizes a Claude Code session (Claude Opus 5.5) with the Smoldyn
-maintainer on December 11, 2026. The session began with a build problem in
+maintainer on December 11–14, 2026. The session began with a build problem in
 hwacha, a non-spatial reaction network simulator with a graphical interface.
 Most of the session was spent building a graphical interface for Smoldyn,
 modeled on hwacha's. The work went into `source/SmoldynGUI`, plus new
 Libsmoldyn functions and two Libsmoldyn bug fixes. After the five planned
-steps, the user asked for a model editor in the middle of the window and a
-button to hide it. The Smoldyn changes are committed on the local branch
-`gui-api`, in commits 637563d through 8b14b89 (with this summary in 56ee6cd),
-which branches from `master` at 3bd63b5. The branch has not been pushed or
-merged.
+steps, the user asked for a model editor in the middle of the window, a
+button to hide it, a speed limit for watching simulations, and drawing of
+filaments. The Smoldyn changes are committed on the branch `gui-api`, in
+commits 637563d through 7cdbf82 (plus commits of this summary), which
+branches from `master` at 3bd63b5. The branch is pushed to
+github.com/ssandrews/Smoldyn but not merged; the user plans a pull request
+after some more changes.
 
 ## Working conventions used
 
@@ -147,6 +149,16 @@ rather than one pass per species.
 - `testgetters.c` also checks that changing a reaction rate or diffusion
   coefficient between time steps takes effect. Such changes set conditions
   so that `simupdate` recomputes rates before the next step.
+
+### Filaments (8e93da7)
+
+`smolGetFilamentTypeCount`, `smolGetFilamentTypeName`,
+`smolGetFilamentTypeStyle`, `smolGetFilamentCount` and `smolGetFilamentNodes`
+read filament types, their drawing styles (mode, thickness, color,
+shininess), and each filament's nodes from the minus end to the plus end, as
+`dim` values per node. A filament with no segments has 0 nodes. They are in
+a new Filaments section of `libsmoldyn.h`, `libsmoldyn.cpp` and the manual,
+and `testgetters.c` checks them on a 2D model with two filament types.
 
 ## Part 4: the GUI, `source/SmoldynGUI`
 
@@ -304,18 +316,53 @@ and plot, and **Show model** brings it back. The choice is saved between
 sessions. A load error shows the editor again, so the highlighted line is
 visible. The button is disabled when no file is open.
 
-After each of these two commits, `Smoldyn.app` was rebuilt and copied over
-the one in `/Applications`, and checked as before.
+### Speed limit (34c2b7e, December 14)
+
+- A **Speed** slider in the toolbar limits running to 1, 2, 5, 10, 20, 50,
+  100, 200, 500 or 1000 time steps per second of real time, or runs at full
+  speed. A limit in steps per second was chosen over a percentage of full
+  speed: small models finish hundreds of steps in milliseconds, so even 1%
+  of full speed would be too fast to watch.
+- The simulation thread waits for commands until the next step is due, so
+  changes to the limit and Pause take effect at once. A model slower than
+  the limit runs as fast as it can and doesn't rush to catch up later.
+- The speed shown in the Simulation card is measured over half a second, so
+  it is steady at low rates. Step ignores the limit. The limit is saved with
+  the other settings.
+
+### Drawing filaments (7cdbf82)
+
+- The S13_filaments examples showed no filaments, because the GUI had no way
+  to read them. Filaments are now drawn as Smoldyn's `RenderFilaments` draws
+  them:
+  - In 2D, as lines and points sized in pixels, over the molecules.
+    `polygon face` is drawn as edges, as in Smoldyn.
+  - In 3D, `polygon face` draws shaded tubes whose radius is the type's
+    thickness in system units, with round joints behind them to fill gaps
+    at bends. Edges and vertices are lines and points. All are depth-sorted
+    with the surfaces and molecules.
+  - In 1D, nothing, as in Smoldyn.
+- Filaments are read again at each update, so they move and grow while
+  running. They are kept with the molecules (`Molecules::filaments`), and
+  the types' styles with the scene (`Scene::filament_types`).
+- Screenshots of eight examples were checked, including `minimal2D`,
+  `betterGraphics3D`, `branch3D` and `actinLayer2D`.
+
+After each of these four GUI commits, `Smoldyn.app` was rebuilt and copied
+over the one in `/Applications`, and checked as before.
 
 ## Tests
 
-- 42 Rust tests pass (`cargo test` in `source/SmoldynGUI`), and clippy is
+- 43 Rust tests pass (`cargo test` in `source/SmoldynGUI`), and clippy is
   clean.
   - `tests/sim.rs` tests the wrapper and the simulation thread.
   - `tests/ui.rs` drives the window off screen with egui_kittest, checks
     drawn pixels, and saves screenshots in `target/tmp/screenshots`. It
     types into the editor, saves, resets with edits, answers the
-    unsaved-edits dialog, and hides and shows the editor.
+    unsaved-edits dialog, hides and shows the editor, restores a saved
+    speed limit, and checks the drawn pixels of a known filament.
+  - `tests/sim.rs` also checks that a limit of 20 steps per second gives
+    20 steps a second, and that Pause works at once under a slow limit.
 - The C tests `testgetters` and `teststepping` pass. CTest runs them with
   `-DOPTION_EXAMPLES=ON`. The Python tests passed after the Libsmoldyn bug
   fixes.
@@ -352,6 +399,12 @@ the one in `/Applications`, and checked as before.
 - **A test that raced the simulation thread:** a test clicked Hide model
   after opening a bad file, but loading had already failed, so the editor
   never reappeared. The test now hides the editor before opening the file.
+- **Speed slider layout:** egui-elegance's `Slider` with a label stacks the
+  label above the track, which made the toolbar taller, and its track was
+  tiny. The label, track and value are now separate widgets in one row.
+- **First speed reading:** under a limit, one frame holds a step or two, so
+  measuring over a single frame gave a huge number. The speed is now
+  measured over half a second, and the limit is shown until then.
 - **Bundle script:** rsync with `--files-from` copied untracked files and
   ignored its excludes. The script now filters the `git ls-files` list with
   grep.
@@ -368,7 +421,11 @@ the one in `/Applications`, and checked as before.
 - The hwacha `getrandom` fix is uncommitted in the hwacha folder.
 - `examples/S8_reactions/bireact/bireactABout.txt` is modified and
   uncommitted.
-- The `gui-api` branch is not pushed or merged into `master`.
+- The `gui-api` branch is not merged into `master`.
+- Filament force arrows (`draw_force`), dashed filament lines (stipple), and
+  the sequence letters Smoldyn draws beside 3D filaments are not drawn. None
+  of the examples use the first two; force arrows would need another
+  Libsmoldyn function, since Smoldyn computes the forces while drawing.
 - With the editor shown at the default window width (1200 points), the view
   column is narrower than before. Hide model or a wider window gives it more
   room.
