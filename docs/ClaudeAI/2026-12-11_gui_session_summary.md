@@ -400,8 +400,10 @@ over the one in `/Applications`, and checked as before.
   256-character limit, the size of Smoldyn's buffers for it. A search found
   no other `sizeof` of a pointer parameter.
 - **Checks:** all 46 tests pass in the Linux container, and on macOS the C
-  tests and the GUI's Rust tests pass. The fix was pushed to `master`. Its
-  CI run hadn't finished when this summary was written.
+  tests and the GUI's Rust tests pass. The fix was pushed to `master`, and
+  on GitHub "Build and test" passed on all five Python versions (3.10 to
+  3.14), as did "Release Linux". "Release Windows" was still running, and
+  "Release Mac OS" was waiting for a runner.
 
 ## Tests
 
@@ -475,8 +477,9 @@ over the one in `/Applications`, and checked as before.
   because it doesn't call `smolRunSim`.
 - Exporting the view to PNG, part of the original plan, was not done; only
   CSV export of the counts was.
-- The CI run for the fix (97de851) hadn't finished when this summary was
-  written. "Release Mac OS" jobs were waiting for GitHub runners.
+- "Release Windows" for the fix (97de851) hadn't finished when this summary
+  was written; it had passed on every earlier push. "Release Mac OS" jobs
+  were waiting for GitHub runners. The ones that ran after the merge passed.
 - Filament force arrows (`draw_force`), dashed filament lines (stipple), and
   the sequence letters Smoldyn draws beside 3D filaments are not drawn. None
   of the examples use the first two; force arrows would need another
