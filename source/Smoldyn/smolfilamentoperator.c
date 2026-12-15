@@ -29,6 +29,7 @@ typedef struct filopbranch {
 } FilOpBranch;
 typedef struct filopcontact {
  int node[4],freeS,freeT;
+ segmentptr segment[2];double lo[2],hi[2];int movingtrim;
  double u[3],v[3],r[3],normal[3],s,t,k,delta,dist,a,b,c;
  double ds,dt,df[3];
 } FilOpContact;
@@ -39,6 +40,7 @@ struct filamentoperatorstruct {
  FilOpContact *contact;FilOpWall *wall;FilOpClamp *clamp;
  size_t maxsegment,maxnode,maxbranch,maxcontact,maxwall,maxclamp;
  int nnode,nbranch,ncontact,nwall,nclamp,workers;
+ double wallmargin,coordinatescale;
  unsigned long long builds,products;
 };
 
@@ -152,16 +154,21 @@ static int opBuildBranches(simptr sim,struct filamentoperatorstruct *p) {
    b->cd=(-kappa/ld+b->sd*b->c)/(b->s*b->s);
    b->cm=(-kappa/lm+b->sm*b->c)/(b->s*b->s);
    if(daughter->filtype->branchforceazimuth>0 && sim->dim==3 && filBranchDazim(joint,&phi)) {
-    double sb=fmax(b->s,0.1);
-    b->ap=-kaz/(ld*sb*sb);b->az=b->ap*phi;
-    b->ac=b->s>0.1?2*b->az*b->c/(b->s*b->s):0;
+    double sb=fmax(b->s,0.1),weight,slope,dphase,phase;
+    int soften=filJunctionAzimuthWeight(daughter->filtype->branchazimuthsoften,b->s,&weight,&slope);
+    phase=filJunctionAzimuthPhase(daughter->filtype->branchazimuthspring,phi,&dphase);
+    b->ap=soften?-kaz*weight/ld:-kaz/(ld*sb*sb);
+    b->az=b->ap*phase;
+    b->ap*=dphase;
+    b->ac=soften?2*b->c*kaz*phase*slope/ld:(b->s>0.1?2*b->az*b->c/(b->s*b->s):0);
    }
   }
  }
  return 0;
 }
 static int opBuildContacts(simptr sim,struct filamentoperatorstruct *p) {
- struct filamentstericstruct *w=sim->filss->steric;int i,d;
+ struct filamentstericstruct *w=sim->filss->steric;int i,d,repair=1;
+ for(i=0;i<sim->filss->ntype;i++) if(sim->filss->filtypes[i]->dynamics==FDimplicitnetwork) {repair=sim->filss->filtypes[i]->implicitrecovery;break;}
  p->ncontact=0;if(!filStericEnabled(sim)) return 0;
  for(i=0;i<w->npair;i++) {
   FilStericSegment *a=&w->segments[w->pairs[i].a],*b=&w->segments[w->pairs[i].b];
@@ -173,8 +180,11 @@ static int opBuildContacts(simptr sim,struct filamentoperatorstruct *p) {
   /* A moving trim bound depends on contour lengths outside the contact.
      Fixed-length tangents make those derivatives zero. For elastic trimmed
      contacts use the complete reference operator rather than omit them. */
-  if((trimA>0 || trimB>0 || highA<1 || highB<1) && (a->fil->filtype->klen>=0 || b->fil->filtype->klen>=0)) return 1;
+  if((trimA>0 || trimB>0 || highA<1 || highB<1) && (a->fil->filtype->klen>=0 || b->fil->filtype->klen>=0) &&
+     !repair) return 1;
   memset(&c,0,sizeof(c));c.s=s;c.t=t;c.dist=dist;c.delta=a->radius+b->radius-dist;c.k=2/(1/a->stiffness+1/b->stiffness);
+  c.segment[0]=a->segment;c.segment[1]=b->segment;c.lo[0]=trimA;c.lo[1]=trimB;c.hi[0]=highA;c.hi[1]=highB;
+  c.movingtrim=(trimA>0 || trimB>0 || highA<1 || highB<1) && repair;
   c.node[0]=a->fil->stericnodeoffset+a->index;c.node[1]=c.node[0]+1;c.node[2]=b->fil->stericnodeoffset+b->index;c.node[3]=c.node[2]+1;
   c.freeS=s>trimA+1e-8 && s<highA-1e-8;c.freeT=t>trimB+1e-8 && t<highB-1e-8;
   for(d=0;d<3;d++) {c.u[d]=a->segment->xyzplus[d]-a->segment->xyzminus[d];c.v[d]=b->segment->xyzplus[d]-b->segment->xyzminus[d];c.normal[d]=normal[d];c.r[d]=normal[d]*dist;}
@@ -186,7 +196,7 @@ static int opBuildContacts(simptr sim,struct filamentoperatorstruct *p) {
  return 0;
 }
 static int opBuildWalls(simptr sim,struct filamentoperatorstruct *p) {
- struct filamentstericstruct *w=sim->filss->steric;int f,ps,b,j,c,d; p->nwall=p->nclamp=0;
+ struct filamentstericstruct *w=sim->filss->steric;int f,ps,b,j,c,d; p->nwall=p->nclamp=0;p->wallmargin=DBL_MAX;p->coordinatescale=1;
  for(f=0;f<w->nfilament;f++) {
   FilStericFilament *r=&w->filaments[f];filamentptr fil=r->fil;filamenttypeptr t=fil->filtype;
   if(r->nodeoffset<0 || !t->confinesrf || t->confineforce<=0) continue;
@@ -202,12 +212,16 @@ static int opBuildWalls(simptr sim,struct filamentoperatorstruct *p) {
      p->clamp[c].panel=pnl;p->clamp[c].k=p->clamp[c].delta=0;p->nclamp++;
     }
    }
-   for(j=0;j<=fil->nseg;j++) if(sign*(fil->nodes[j][d]-position)<t->stericradius) {
+   for(j=0;j<=fil->nseg;j++) {
+    double gap=sign*(fil->nodes[j][d]-position)-t->stericradius;
+    p->coordinatescale=fmax(p->coordinatescale,fabs(fil->nodes[j][d]));
+    if(fabs(gap)>128*DBL_EPSILON*p->coordinatescale) p->wallmargin=fmin(p->wallmargin,fabs(gap));
+    if(gap<0) {
     FilOpWall *wall;if(p->nwall==INT_MAX) return 1;
     FIL_OP_GROW(p->wall,p->maxwall,(size_t)p->nwall+1);
     wall=&p->wall[p->nwall++];wall->node=r->nodeoffset+j;wall->axis=d;wall->k=t->confineforce;wall->clamp=c;
     if(c>=0) p->clamp[c].k+=wall->k; /* include fixed supports in height response */
-   }
+   }}
   }
  }
  return 0;
@@ -295,7 +309,7 @@ static void opBranchForce(simptr sim,struct filamentoperatorstruct *p,const FilO
   double dv=daughter?tm[d]-dc*s->t[d]-b->c*td[d]:td[d]-dc*m->t[d]-b->c*tm[d];
   force[d]=dscale*vec+(daughter?b->sd:b->sm)*dv;
  }
- if(daughter && b->ap!=0) {
+ if(daughter && (b->ap!=0 || b->az!=0)) {
   double cross[3],a[3],z[3],relative[3],y0=opDot(m->y,s->t),z0=opDot(m->z,s->t),phi;
   opCross(p->node[b->mother].omega,s->t,relative);for(d=0;d<3;d++) relative[d]=td[d]-relative[d];
   phi=(y0*opDot(m->z,relative)-z0*opDot(m->y,relative))/(y0*y0+z0*z0);
@@ -311,15 +325,56 @@ static void opApplyBranches(simptr sim,struct filamentoperatorstruct *p,int f) {
  b=p->node[r->nodeoffset].parentbranch;if(b>=0) opBranchForce(sim,p,&p->branch[b],1);
  for(j=0;j<r->fil->njunct;j++) {b=r->branchstart+j;if(p->branch[b].valid) opBranchForce(sim,p,&p->branch[b],0);}
 }
-static void opContactForce(struct filamentoperatorstruct *p,FilOpContact *c) {
- double a[3],b[3],du[3],dv[3],r[3],dr[3],ds,dt,dd,rs,rt;int d;
- memcpy(a,p->node[c->node[0]].delta,sizeof(a));memcpy(b,p->node[c->node[2]].delta,sizeof(b));opEdgeDirection(p,c->node[0],du);opEdgeDirection(p,c->node[2],dv);
- for(d=0;d<3;d++) r[d]=a[d]+c->s*du[d]-b[d]-c->t*dv[d];
- rs=-opDot(c->u,r)-opDot(du,c->r);rt=opDot(c->v,r)+opDot(dv,c->r);
- ds=dt=0;
- if(c->freeS && c->freeT) {double det=c->a*c->c-c->b*c->b;ds=(c->c*rs+c->b*rt)/det;dt=(c->b*rs+c->a*rt)/det;}
- else if(c->freeS) ds=rs/c->a;else if(c->freeT) dt=rt/c->c;
- for(d=0;d<3;d++) dr[d]=r[d]+c->u[d]*ds-c->v[d]*dt;
+static void opContactVariation(simptr sim,FilOpContact *c,const double *direction,double *r,double *du,double *dv,double *ds,double *dt) {
+ double a[3],b[3],aa[3],bb[3],low[2]={0,0},high[2]={0,0},knownS=0,knownT=0,rs,rt;int d;
+ opDirection(sim,direction,c->node[0],a);opDirection(sim,direction,c->node[1],aa);
+ opDirection(sim,direction,c->node[2],b);opDirection(sim,direction,c->node[3],bb);
+ if(c->movingtrim) {
+  filStericTrimDerivative(c->segment[0],c->segment[1],direction,&low[0],&high[0]);
+  filStericTrimDerivative(c->segment[1],c->segment[0],direction,&low[1],&high[1]);
+ }
+ if(!c->freeS) knownS=fabs(c->s-c->lo[0])<=fabs(c->s-c->hi[0])?low[0]:high[0];
+ if(!c->freeT) knownT=fabs(c->t-c->lo[1])<=fabs(c->t-c->hi[1])?low[1]:high[1];
+ for(d=0;d<3;d++) {du[d]=aa[d]-a[d];dv[d]=bb[d]-b[d];r[d]=a[d]+c->s*du[d]-b[d]-c->t*dv[d]+c->u[d]*knownS-c->v[d]*knownT;}
+ rs=-opDot(c->u,r)-opDot(du,c->r);rt=opDot(c->v,r)+opDot(dv,c->r);*ds=*dt=0;
+ if(c->freeS && c->freeT) {double det=c->a*c->c-c->b*c->b;*ds=(c->c*rs+c->b*rt)/det;*dt=(c->b*rs+c->a*rt)/det;}
+ else if(c->freeS) *ds=rs/c->a;else if(c->freeT) *dt=rt/c->c;
+ for(d=0;d<3;d++) r[d]=r[d]+c->u[d]*(*ds)-c->v[d]*(*dt);
+ *ds+=knownS;*dt+=knownT;
+}
+
+int filOperatorGeometryBuild(simptr sim,struct filamentoperatorstruct **work) {
+ struct filamentoperatorstruct *p=*work;
+ if(!p) {p=(struct filamentoperatorstruct*)calloc(1,sizeof(*p));if(!p) return 1;*work=p;}
+ if(opBuildContacts(sim,p)) return 1;
+ /* An unsupported curved wall must not discard useful capsule probe limits.
+    Such walls still use their complete residual difference, not a cached block. */
+ opBuildWalls(sim,p);return 0;
+}
+
+/* A probe must stay local in contact coordinates, not merely in Cartesian
+   coordinates. Near-parallel s/t derivatives can amplify a femtometre probe
+   into a macroscopic shift along a segment. Exact active boundaries retain a
+   one-sided derivative; the roundoff floor avoids meaningless tiny probes. */
+double filOperatorProbeLimit(simptr sim,struct filamentoperatorstruct *p,const double *v,double epsilon) {
+ double vmax=0,du[3],dv[3],dr[3],ds,dt,floor;int i,n=sim->filss->steric->nnode*(sim->dim==3?4:2);
+ if(!p) return epsilon;
+ for(i=0;i<n;i++) vmax=fmax(vmax,fabs(v[i]));
+ if(!(vmax>0)) return epsilon;
+ for(i=0;i<p->ncontact;i++) {
+  FilOpContact *c=&p->contact[i];opContactVariation(sim,c,v,dr,du,dv,&ds,&dt);
+  if(fabs(ds)+fabs(dt)>0) epsilon=fmin(epsilon,0.02/(fabs(ds)+fabs(dt)));
+  if(c->freeS && fabs(ds)>0) epsilon=fmin(epsilon,0.1*fmin(c->s-c->lo[0],c->hi[0]-c->s)/fabs(ds));
+  if(c->freeT && fabs(dt)>0) epsilon=fmin(epsilon,0.1*fmin(c->t-c->lo[1],c->hi[1]-c->t)/fabs(dt));
+ }
+ if(p->wallmargin<DBL_MAX) epsilon=fmin(epsilon,0.05*p->wallmargin/vmax);
+ floor=fmax(1e-12,64*DBL_EPSILON*p->coordinatescale)/vmax;
+ return fmax(epsilon,floor);
+}
+
+static void opContactForce(simptr sim,FilOpContact *c,const double *direction) {
+ double du[3],dv[3],dr[3],ds,dt,dd;int d;
+ opContactVariation(sim,c,direction,dr,du,dv,&ds,&dt);
  dd=opDot(c->normal,dr);c->ds=ds;c->dt=dt;
  for(d=0;d<3;d++) c->df[d]=c->k*(-dd*c->normal[d]+c->delta*(dr[d]-c->normal[d]*dd)/c->dist);
 }
@@ -347,7 +402,7 @@ int filOperatorApply(simptr sim,struct filamentoperatorstruct *p,const double *d
 #ifdef _OPENMP
 #pragma omp parallel for num_threads(workers) schedule(static) if(workers>1 && p->ncontact>=4096)
 #endif
- for(i=0;i<p->ncontact;i++) opContactForce(p,&p->contact[i]);
+ for(i=0;i<p->ncontact;i++) opContactForce(sim,&p->contact[i],direction);
  /* Deterministic contact accumulation, matching the existing pair order. */
  for(i=0;i<p->ncontact;i++) {
   FilOpContact *c=&p->contact[i];double coef[4]={1-c->s,c->s,-(1-c->t),-c->t},delta[4]={-c->ds,c->ds,c->dt,-c->dt};

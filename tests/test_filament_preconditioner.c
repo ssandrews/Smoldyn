@@ -124,10 +124,39 @@ static void parser_and_validation(void) {
  strcpy(value,"banded");CHECK(filtypeReadString(sim,NULL,a,"implicit_preconditioner",value));CHECK(a->implicitpreconditioner==1);
  strcpy(value,"diagonal extra");CHECK(!filtypeReadString(sim,NULL,a,"implicit_preconditioner",value));CHECK(a->implicitpreconditioner==1);
  strcpy(value,"unknown");CHECK(!filtypeReadString(sim,NULL,a,"implicit_preconditioner",value));CHECK(a->implicitpreconditioner==1);
+ strcpy(value,"banded_isotropic");CHECK(filtypeReadString(sim,NULL,a,"implicit_preconditioner",value));CHECK(a->implicitpreconditioner==2);
+ strcpy(value,"banded_isotropic extra");CHECK(!filtypeReadString(sim,NULL,a,"implicit_preconditioner",value));CHECK(a->implicitpreconditioner==2);
  b->dynamics=FDnone;CHECK(!filStericValidate(sim));simfree(sim);
  puts("PASS opt-in parser, atomic invalid settings and consistent mobile-type selection");
 }
+/* Independent dense surrogate, not an assertion of exact physical curvature. */
+static void isotropic_oracle(void) {
+ int dim,fixed,i,j,k,d,a,b;
+ for(dim=2;dim<=3;dim++) for(fixed=0;fixed<2;fixed++) {
+  simptr sim=scene(dim);filamenttypeptr t=type(sim,"actin");filamentptr fil=chain(t,5,0);
+  struct filamentprecondstruct *p=NULL;double diagonal[64],rhs[64],answer[64],matrix[18][18]={{0}},g[3]={1,-2,1};
+  int n=6*dim;t->implicitpreconditioner=2;
+  for(j=0;j<6;j++) fil->nodemobility[j]=fixed && j==2?0:0.3+j*0.2;
+  prepare(sim);
+  for(i=0;i<64;i++) {diagonal[i]=1;rhs[i]=sin(i+0.25);}
+  for(j=0;j<5;j++) for(d=0;d<dim;d++) {
+   int u=dim*j+d,v=u+dim;
+   matrix[u][u]+=t->klen;matrix[v][v]+=t->klen;matrix[u][v]-=t->klen;matrix[v][u]-=t->klen;
+  }
+  for(j=1;j<5;j++) for(d=0;d<dim;d++) for(a=0;a<3;a++) for(b=0;b<3;b++)
+   matrix[dim*(j-1+a)+d][dim*(j-1+b)+d]+=fmax(t->kypr[0],dim==3?t->kypr[1]:0)*g[a]*g[b]/(t->stdlen*t->stdlen);
+  CHECK(!filPrecondBuild(sim,&p,diagonal));filPrecondApply(sim,p,rhs,answer);
+  for(i=0;i<n;i++) {
+   double value=answer[i];
+   if(fil->nodemobility[i/dim]>0) for(k=0;k<n;k++) if(fil->nodemobility[k/dim]>0)
+    value+=sim->dt*t->mobility*fil->nodemobility[i/dim]*matrix[i][k]*answer[k];
+   NEAR(value,rhs[i],2e-11);
+  }
+  filPrecondFree(p);simfree(sim);
+ }
+ puts("PASS axis-separated inverse versus independent dense surrogate, 2D/3D, uneven mobility and fixed nodes");
+}
 int main(void) {
- force_derivative_oracle();shared_identity_and_lifecycle();nonlinear_and_workers();parser_and_validation();
+ force_derivative_oracle();shared_identity_and_lifecycle();nonlinear_and_workers();parser_and_validation();isotropic_oracle();
  puts("All banded preconditioner checks passed.");return 0;
 }

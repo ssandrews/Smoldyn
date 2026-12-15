@@ -36,7 +36,8 @@ static const char *names[SP_COUNT]={
  "stretch_forces","bend_forces","thermal_forces","junction_forces","confinement_forces",
  "steric_forces","index_validation","index_rebuild","box_membership",
  "movement","roll_update","nodes_to_angles","commands","frame_output","implicit_trial_geometry_forces",
- "implicit_preconditioner_setup","implicit_preconditioner_apply","fixed_length_projection","force_operator_setup","force_operator_apply"
+ "implicit_preconditioner_setup","implicit_preconditioner_apply","fixed_length_projection","force_operator_setup","force_operator_apply",
+ "implicit_linear_algebra","movement_topology"
 };
 
 double smolProfileClock(void) {

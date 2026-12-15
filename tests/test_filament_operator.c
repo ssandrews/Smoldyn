@@ -145,21 +145,169 @@ static void contacts(int dim) {
  for(j=0;j<2;j++) for(d=0;d<3;d++) {a->nodes[j][d]=d==0?j*0.01:0;b->nodes[j][d]=d==0?0.003:d==1?0.004+(dim==2?j*0.01:0):dim==3?-0.005+j*0.01:0;}
  filNodes2Angles(a,-1,-1);filNodes2Angles(b,-1,-1);oracle(sim,1,"capsule closest-feature/normal/weight derivatives");
 }
-static void trimmed_contact(int dim) {
- simptr sim=scene(dim);filamenttypeptr t=type(sim,"actin",0);filamentptr mother=chain(t,5,0);double angle[3]={0.05,0.03,0.2};int j,d;
+static void trimmed_contact(int dim,int elastic) {
+ simptr sim=scene(dim);filamenttypeptr t=type(sim,"actin",elastic);filamentptr mother=chain(t,5,0);double angle[3]={0.05,0.03,0.2};int j,d;
  t->branchsegments=3;t->branchforceangle=0.12;t->branchforceazimuth=0.23;
  for(j=0;j<=5;j++) for(d=0;d<3;d++) mother->nodes[j][d]=d==0?j*0.01:0;
  filNodes2Angles(mother,-1,-1);if(dim==2) angle[1]=angle[2]=0;
  CHECK(filAddBranch(sim,mother,2,angle,1,NULL));
  t->stericradius=0.0035;t->sterick=4000;t->stericskin=0.002;
- oracle(sim,1,"trimmed mother/daughter capsule and azimuth fade");
+ oracle(sim,!elastic,elastic?"moving elastic trim bounds and capsule force weights":"trimmed mother/daughter capsule and azimuth fade");
 }
 static void parser(void) {
  simptr sim=scene(3);filamenttypeptr t=type(sim,"actin",0),other;char value[64];
+ CHECK(t->branchazimuthspring==FASharmonic);
+ strcpy(value,"periodic");CHECK(filtypeReadString(sim,NULL,t,"branch_azimuth_spring",value));CHECK(t->branchazimuthspring==FASperiodic);
+ strcpy(value,"periodic_soft");CHECK(filtypeReadString(sim,NULL,t,"branch_azimuth_spring",value));CHECK(t->branchazimuthspring==FASperiodicsoft);
+ strcpy(value,"harmonic extra");CHECK(!filtypeReadString(sim,NULL,t,"branch_azimuth_spring",value));CHECK(t->branchazimuthspring==FASperiodicsoft);
+ strcpy(value,"harmonic");CHECK(filtypeReadString(sim,NULL,t,"branch_azimuth_spring",value));CHECK(t->branchazimuthspring==FASharmonic);
+ CHECK(t->branchazimuthsoften==0);
+ strcpy(value,"0.7853981633974483");CHECK(filtypeReadString(sim,NULL,t,"branch_azimuth_soften_angle",value));
+ CHECK(fabs(t->branchazimuthsoften-0.5)<1e-15);
+ strcpy(value,"0.01");CHECK(!filtypeReadString(sim,NULL,t,"branch_azimuth_soften_angle",value));
+ strcpy(value,"0 extra");CHECK(!filtypeReadString(sim,NULL,t,"branch_azimuth_soften_angle",value));
+ CHECK(fabs(t->branchazimuthsoften-0.5)<1e-15);
+ strcpy(value,"0");CHECK(filtypeReadString(sim,NULL,t,"branch_azimuth_soften_angle",value));CHECK(t->branchazimuthsoften==0);
  strcpy(value,"cached");CHECK(filtypeReadString(sim,NULL,t,"implicit_jacobian",value));CHECK(t->implicitjacobian==1);
  strcpy(value,"invalid");CHECK(!filtypeReadString(sim,NULL,t,"implicit_jacobian",value));CHECK(t->implicitjacobian==1);
  other=type(sim,"other",0);CHECK(filStericValidate(sim));other->implicitjacobian=1;CHECK(!filStericValidate(sim));
  t->dynamics=FDeuler;CHECK(filStericValidate(sim));simfree(sim);puts("PASS cached option parsing and matching-method validation");
+}
+/* The old torque jumps when the angular error crosses a half turn. Test
+   both sides, the small-angle stiffness, and the full cached Jacobian at
+   the wrap itself, where centered probes sample opposite wrapped phases. */
+static void periodic_azimuth(int elastic) {
+ simptr sim=scene(3);filamenttypeptr t=type(sim,"actin",elastic);
+ filamentptr mother=chain(t,3,elastic),daughter;filjunctionptr joint;
+ double angle[3]={1.1,0.3,0.6},phi,pi=acos(-1),eps=1e-8,jump[3]={0,0,0},small[3]={0,0,0};
+ double plus[32],minus[32];int mode,i,n;
+ t->branchsegments=1;t->branchforceangle=0.01847;t->branchforceazimuth=0.76;
+ daughter=filAddBranch(sim,mother,1,angle,1,NULL);CHECK(daughter);
+ joint=daughter->endjunct[0];phi=filBranchAzimuth(mother,1,daughter);CHECK(phi>=0);
+ prepare(sim);n=4*sim->filss->steric->nnode;CHECK(n<=32);
+ for(mode=FASharmonic;mode<=FASperiodicsoft;mode++) {
+  t->branchazimuthspring=mode;
+  joint->azim0=fmod(phi+pi+eps,2*pi);flow(sim,plus);
+  joint->azim0=fmod(phi+pi-eps,2*pi);flow(sim,minus);
+  for(i=0;i<n;i++) jump[mode]=fmax(jump[mode],fabs(plus[i]-minus[i]));
+  joint->azim0=fmod(phi+2*pi+1e-5,2*pi);flow(sim,plus);
+  joint->azim0=fmod(phi+2*pi-1e-5,2*pi);flow(sim,minus);
+  for(i=0;i<n;i++) small[mode]=fmax(small[mode],fabs(plus[i]-minus[i]));
+ }
+ CHECK(jump[0]>0.01 && jump[1]<1e-8 && small[0]>1e-8);
+ CHECK(fabs(small[1]/small[0]-1)<1e-8);
+ CHECK(jump[2]<1e-13 && fabs(small[2]/small[0]-1)<1e-8);
+ printf("Azimuth wrap displacement jump: harmonic %.9g, periodic %.9g\n",jump[0],jump[1]);
+ t->branchazimuthspring=FASperiodic;
+ joint->azim0=fmod(phi+pi,2*pi);
+ oracle(sim,!elastic,"periodic azimuth derivative across +/-pi");
+}
+
+/* Check force attenuation at the observed fold and the ordinary-angle
+   control. Finite differences include the slope of the softening itself. */
+static void softened_azimuth(int elastic,double theta,int ordinary) {
+ simptr sim=scene(3);filamenttypeptr t=type(sim,"actin",elastic);
+ filamentptr mother=chain(t,3,0),daughter;
+ double angle[3]={theta,0,0},phi,raw[32],soft[32],off[32],r=0,s=0;int i,n;
+ t->branchsegments=1;t->branchforceangle=.01847;t->branchforceazimuth=.76;t->branchazimuthspring=FASperiodic;
+ daughter=filAddBranch(sim,mother,1,angle,1,NULL);CHECK(daughter);
+ phi=filBranchAzimuth(mother,1,daughter);CHECK(phi>=0);
+ daughter->endjunct[0]->azim0=fmod(phi+2*acos(-1)-.9461088415,2*acos(-1));
+ prepare(sim);n=4*sim->filss->steric->nnode;CHECK(n<=32);
+ flow(sim,raw);
+ t->branchazimuthsoften=.5;flow(sim,soft);
+ t->branchforceazimuth=0;flow(sim,off);t->branchforceazimuth=.76;
+ for(i=0;i<n;i++) {r=fmax(r,fabs(raw[i]-off[i]));s=fmax(s,fabs(soft[i]-off[i]));}
+ CHECK(r>1e-10);
+ if(ordinary) CHECK(!memcmp(raw,soft,(size_t)n*sizeof(double)));
+ else if(fabs(sin(theta))<.25) CHECK(s<.04*r);
+ else CHECK(fabs(s/r-1)<1e-12); /* at the join to the original law */
+ printf("Azimuth force ratio at %.4g rad: %.9g\n",theta,s/r);
+ oracle(sim,!elastic,"softened azimuth force derivative");
+}
+/* The actual seed13/actin.2 node positions from the fixed-length terminal
+   diagnostic. Match the saved phase independent of the chosen material-frame
+   origin; check the physical force, its phase slope, and the full cached Jv. */
+static void fixed_half_turn(void) {
+ simptr sim=scene(3);filamenttypeptr t=type(sim,"actin",0);
+ filamentptr mother=chain(t,2,0),daughter;filjunctionptr joint;
+ const double xyz[5][3]={
+  {.39709006389395496,-.095664770730745433,-2.0081976932260437},
+  {.39722329168531095,-.095542063059741972,-1.9981993336888686},
+  {.39593544639598921,-.094714856250238386,-1.9883171687643055},
+  {.39331491290963444,-.099119963553279941,-1.9897185787852401},
+  {.39028043986242927,-.1045749622101248,-1.9819060911414479}};
+ double angle[3]={.57656722771268476,0,0},err=-3.0691425864208961,pi=acos(-1),reference,phi;
+ double off[40],f0[40],plus[40],minus[40],force[2]={0,0},slope[2]={0,0},eps=1e-6;
+ int i,n,m;
+ {char z[]="z -3 2 r";CHECK(!simreadstring(sim,NULL,"boundaries",z));}
+ for(i=0;i<3;i++) memcpy(mother->nodes[i],xyz[i],sizeof(xyz[i]));
+ filNodes2Angles(mother,-1,-1);
+ t->branchsegments=2;t->branchforceangle=.01847;t->branchforceazimuth=.76;t->branchazimuthsoften=.5;
+ daughter=filAddBranch(sim,mother,0,angle,1,NULL);CHECK(daughter && daughter->nseg==2);
+ memcpy(daughter->nodes[0],xyz[1],sizeof(xyz[1]));
+ memcpy(daughter->nodes[1],xyz[3],sizeof(xyz[3]));
+ memcpy(daughter->nodes[2],xyz[4],sizeof(xyz[4]));
+ filNodes2Angles(daughter,-1,-1);joint=daughter->endjunct[0];
+ phi=filBranchAzimuth(mother,0,daughter);CHECK(phi>=0);reference=fmod(phi-err+2*pi,2*pi);
+ joint->azim0=reference;CHECK(filBranchDazim(joint,&phi));CHECK(fabs(phi-err)<1e-12);
+ t->constrainttol=1e-8;sim->dt=6.25e-6;
+ prepare(sim);n=4*sim->filss->steric->nnode;CHECK(n<=40);
+ t->branchforceazimuth=0;flow(sim,off);t->branchforceazimuth=.76;
+ for(m=0;m<2;m++) {
+  t->branchazimuthspring=m?FASperiodicsoft:FASperiodic;
+  joint->azim0=reference;flow(sim,f0);
+  joint->azim0=fmod(reference+2*pi+eps,2*pi);flow(sim,plus);
+  joint->azim0=fmod(reference+2*pi-eps,2*pi);flow(sim,minus);
+  for(i=0;i<n;i++) {
+   force[m]=fmax(force[m],fabs(f0[i]-off[i]));
+   slope[m]=fmax(slope[m],fabs(plus[i]-minus[i])/(2*eps));
+  }
+ }
+ CHECK(force[0]>1e-6 && slope[0]>1e-5);
+ CHECK(force[1]/force[0]>.001 && force[1]/force[0]<.0015);
+ CHECK(slope[1]/slope[0]>.0035 && slope[1]/slope[0]<.0045);
+ printf("Saved fixed branch: force ratio %.9g, azimuth slope ratio %.9g\n",force[1]/force[0],slope[1]/slope[0]);
+ joint->azim0=reference;
+ oracle(sim,1,"soft half-turn derivative on saved fixed-length branch");
+}
+/* Geometry from the reproduced elastic failure: the former 1e-9 um probe
+   crosses an endpoint feature and underestimates the contact derivative. */
+static void near_parallel_contact(void) {
+ simptr sim=scene(3);filamenttypeptr t=type(sim,"actin",1);
+ filamentptr a=chain(t,1,1),b=chain(t,1,1);struct filamentoperatorstruct *op=NULL;
+ double points[4][3]={{-.21320958120992076,-.29122679555372277,-1.8950034063681469},
+  {-.2046840398104475,-.2885602710368011,-1.8904576613739605},
+  {-.21372233550207131,-.29493269668099792,-1.8891811655022261},
+  {-.20515975889429075,-.29225071920811047,-1.8846127171469151}};
+ double v[16]={0},got[16],base[16],plus[16],minus[16],limit,error=0,scale=0,naive=0;int i;
+ {char boundary[]="z -2 2 r";CHECK(!simreadstring(sim,NULL,"boundaries",boundary));}
+ t->kypr[0]=t->kypr[1]=t->kypr[2]=0;t->stericradius=.0035;t->sterick=4000;t->stericskin=.002;
+ for(i=0;i<2;i++) {memcpy(a->nodes[i],points[i],3*sizeof(double));memcpy(b->nodes[i],points[i+2],3*sizeof(double));}
+ filNodes2Angles(a,-1,-1);filNodes2Angles(b,-1,-1);prepare(sim);flow(sim,base);v[5]=1;
+ CHECK(!filOperatorBuild(sim,&op,1));CHECK(!filOperatorApply(sim,op,v,got));
+ limit=filOperatorProbeLimit(sim,op,v,1e-9);CHECK(limit<1e-10 && limit>=1e-12);
+ install(sim,v,1e-12);flow(sim,plus);install(sim,v,-1e-12);flow(sim,minus);
+ for(i=0;i<16;i++) {double expected=(plus[i]-minus[i])/2e-12;error=fmax(error,fabs(got[i]-expected));scale=fmax(scale,fabs(expected));}
+ CHECK(error<.002*scale);
+ install(sim,v,1e-9);flow(sim,plus);
+ for(i=0;i<16;i++) naive=fmax(naive,fabs((plus[i]-base[i])/1e-9-got[i]));CHECK(naive>.3*scale);
+ install(sim,v,limit);flow(sim,plus);error=0;
+ for(i=0;i<16;i++) error=fmax(error,fabs((plus[i]-base[i])/limit-got[i]));CHECK(error<.01*scale);
+ filOperatorFree(op);simfree(sim);
+ printf("PASS actual near-parallel contact: analytic derivative, feature-aware probe %.9g um and formerly inaccurate large probe\n",limit);
+}
+
+static void wall_probe(void) {
+ simptr sim=scene(3);filamenttypeptr t=type(sim,"actin",1);filamentptr fil=chain(t,1,1);
+ surfaceptr wall=surfaddsurface(sim,"wall");struct filamentoperatorstruct *op=NULL;double pars[5]={-.5,-.5,0,1,1},v[8]={0},limit,out[8];
+ t->kypr[0]=t->kypr[1]=t->kypr[2]=0;t->stericradius=.0035;t->sterick=4000;t->stericskin=.002;t->confinesrf=wall;t->confineforce=400;
+ CHECK(!surfaddpanel(wall,3,PSrect,"+2",pars,"floor"));
+ for(int j=0;j<2;j++) {fil->nodes[j][0]=j*.01;fil->nodes[j][1]=0;fil->nodes[j][2]=.0035+1e-10;}
+ filNodes2Angles(fil,-1,-1);prepare(sim);flow(sim,out);v[2]=v[5]=-1;
+ CHECK(!filOperatorGeometryBuild(sim,&op));limit=filOperatorProbeLimit(sim,op,v,1e-9);
+ CHECK(limit<1e-11 && limit>=1e-12);filOperatorFree(op);simfree(sim);
+ puts("PASS wall active-set margin limits finite-difference probes without modifying the wall law");
 }
 static void dynamics_and_fallback(void) {
  int fallback,run,f,j,d;for(fallback=0;fallback<2;fallback++) {
@@ -186,6 +334,14 @@ static void dynamics_and_fallback(void) {
  puts("PASS elastic cached Newton and automatic unsupported-surface reference fallback");
 }
 int main(void) {
- int dim,e;for(dim=2;dim<=3;dim++) {for(e=0;e<2;e++) {bent_network(dim,e,0);bent_network(dim,e,1);if(dim==3) {bent_network(dim,e,2);bent_network(dim,e,3);}}contacts(dim);trimmed_contact(dim);}parser();dynamics_and_fallback();
+ int dim,e;for(dim=2;dim<=3;dim++) {for(e=0;e<2;e++) {bent_network(dim,e,0);bent_network(dim,e,1);trimmed_contact(dim,e);if(dim==3) {bent_network(dim,e,2);bent_network(dim,e,3);}}contacts(dim);}parser();dynamics_and_fallback();near_parallel_contact();wall_probe();
+ periodic_azimuth(0);periodic_azimuth(1);
+ fixed_half_turn();
+ for(e=0;e<2;e++) {
+  softened_azimuth(e,.225153435352585,0);
+  softened_azimuth(e,acos(-1)-.225153435352585,0);
+  softened_azimuth(e,acos(-1)/4,0);
+  softened_azimuth(e,1.344,1);
+ }
  puts("All cached force operator checks passed.");return 0;
 }

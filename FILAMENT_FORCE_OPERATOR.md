@@ -66,7 +66,8 @@ the full 3D Jacobian consists of independent banded filament blocks.
 - **Capsule contacts:** cache closest-point features, interpolate endpoints,
   and differentiate closest parameters, distance, normal and force weights.
   This includes changes of normal direction, not just a normal spring block.
-  Existing local branch-volume trimming is respected.
+  Existing local branch-volume trimming is respected. With recovery enabled,
+  moving elastic trim bounds and their force-weight derivatives are included.
 - **Thermal forces:** already sampled Cartesian forces are constant during the
   mechanical solve, so their derivative is zero. No extra random draws occur.
 
@@ -99,18 +100,21 @@ where an active set or closest feature changes.
 
 For nearly parallel interior contacts with a singular closest-parameter system,
 the operator freezes that parameter gauge. This is a quasi-Newton contact block;
-the original residual still decides acceptance. Trimmed contacts with elastic
-contour lengths, nonrectangular confinement, coincident capsule centerlines and
-Euler-coordinate poles currently use the reference operator instead of an
-incomplete analytical derivative.
+the original residual still decides acceptance. Moving elastic trim bounds are
+now differentiated when `implicit_recovery 1` is selected. Nonrectangular
+confinement, coincident capsule centerlines, native interactions without cached
+blocks and Euler-coordinate poles retain the complete reference operator.
+Geometry-aware probes limit closest-point shifts and wall active-set crossings
+in that reference path. See [FILAMENT_IMPLICIT_RECOVERY.md](FILAMENT_IMPLICIT_RECOVERY.md).
 
 If cache setup fails, that substep uses finite differences. If cached GMRES or
 line search fails, restore its accepted base geometry and constraint tangent and
 retry using the reference operator, with the same noise. Cached use stays blocked
 for the rest of that mechanical substep. If cached corrections exhaust the
 Newton budget, one reference-operator phase gets the configured Newton budget.
-If it fails too, the existing full outer-interval mechanical rollback applies;
-chemistry already accepted in the interval is retained.
+If it fails too, checked recovery can retry with stricter inner accuracy and
+bounded Brownian-bridge subdivision. Exhausted recovery uses the existing full
+outer-interval mechanical rollback; chemistry already accepted is retained.
 
 These checks preserve the nonlinear acceptance rule; they do not prove global
 convergence or equilibrium accuracy for every geometry. Brownian and scientific

@@ -8,6 +8,11 @@ The existing diagonal path remains the default and is retained as a fallback.
 
 ## Select the method
 
+The 10 November 2026 optional `banded_isotropic` variant and deterministic
+worker-based thermal preparation are described in
+[FILAMENT_BROWNIAN_OPTIMIZATION.md](FILAMENT_BROWNIAN_OPTIMIZATION.md).
+The original `diagonal` and `banded` selections retain their existing algorithms.
+
 Inside **every mobile** filament type:
 
 ```text

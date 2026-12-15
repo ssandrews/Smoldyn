@@ -519,6 +519,7 @@ void writesim(simptr sim,FILE *fptr) {
 	else if(sim->boxs->boxsize) fprintf(fptr,"boxsize %g\n",sim->boxs->boxsize);
 	if(sim->filss && sim->filss->ntype && (sim->boxs->filamentdensityset || filStericEnabled(sim) || filImplicitEnabled(sim))) fprintf(fptr,"filament_box_density %g\n",sim->boxs->filamentdensity);
 	if(sim->filss) fprintf(fptr,"filament_workers %i\n",sim->filss->workers);
+	if(sim->filss && sim->filss->failurefile[0]) fprintf(fptr,"filament_failure_file %s\n",sim->filss->failurefile);
 	fprintf(fptr,"\n");
 	return; }
 
@@ -1561,6 +1562,15 @@ int simreadstring(simptr sim,ParseFilePtr pfp,const char *word,char *line2) {
 		er=filSetWorkers(sim,i1);
 		CHECKS(er!=1,"out of memory in filament_workers");
 		CHECKS(er!=2,"multiple filament workers require an OpenMP-enabled build"); }
+
+	else if(!strcmp(word,"filament_failure_file")) {
+		CHECKS(line2,"filament_failure_file needs a filename or 'off'");
+		itct=sscanf(line2,"%255s",nm);
+		CHECKS(itct==1 && !strnword(line2,2),"filament_failure_file needs one filename or 'off'");
+		CHECKS(strlen(nm)<255 && !strpbrk(nm,"/\\:"),"filament_failure_file needs a filename in the model directory");
+		CHECKS(strcmp(nm,".") && strcmp(nm,".."),"invalid filament failure filename");
+		CHECKS(!filEnableFilaments(sim),"out of memory in filament_failure_file");
+		strcpy(sim->filss->failurefile,strcmp(nm,"off")?nm:""); }
 
 	else if(!strcmp(word,"new_filament")) {				// new_filament
 		fil=filReadString(sim,pfp,NULL,NULL,"name",line2);

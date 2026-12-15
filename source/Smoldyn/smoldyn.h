@@ -665,6 +665,7 @@ enum FilEndState {FESopen,FEScapped,FESshrink,FESbarbed,FESnone};
 #define FESMAX 4
 
 enum FilamentPart {FPplus, FPminus, FPside, FPall, FPnone};
+enum FilAzimuthSpring {FASharmonic, FASperiodic, FASperiodicsoft};
 #define FILPARTMAX 3									// number of distinct filament parts
 
 typedef struct segmentstruct {
@@ -840,9 +841,13 @@ typedef struct filamenttypestruct {
     double implicittol;                // backward Euler residual tolerance, length units
     int implicititerations;            // maximum Newton iterations
     int implicitkrylov;                // maximum GMRES iterations per Newton solve
-    int implicitpreconditioner;        // 0 diagonal (default), 1 overlapping banded filaments
+    int implicitpreconditioner;        // 0 diagonal, 1 banded, 2 axis-separated banded_isotropic
     int implicitmethod;                // 0 full Newton (default), 1 projected semi-implicit predictor
     int implicitjacobian;              // 0 residual differences (default), 1 cached local force derivatives
+    int implicitrecovery;              // checked inner/probe recovery, 0 legacy / 1 enabled (default)
+    int implicitbisections;            // maximum Brownian-bridge subdivision depth, default 4
+    double implicitdetachfraction;    // 0 off; last-resort branch-junction residual share (>0.5..1)
+    int implicitdetachlimit;           // maximum tentative detachments per outer chemistry step
     double projectedtol;               // accepted predictor defect, length units; otherwise Newton fallback
     double constrainttol;              // relative length tolerance when klen<0 (upstream convention)
     int constraintiterations;          // SHAKE geometric corrections per trial, default 20
@@ -861,6 +866,9 @@ typedef struct filamenttypestruct {
     int branchazimuthfix;              // 1 = hold each branch azimuth rigidly at its birth value (3D; static networks)
     int thickdrag;                     // 1 = node mobility factors are divided by node thickness (thicker filaments have more drag)
     double branchforceazimuth;         // azimuthal spring constant toward birth azimuth, energy/rad^2; 0 = off (3D)
+    enum FilAzimuthSpring branchazimuthspring; // wrapped harmonic, sinusoidal, or flat at a half turn
+    double branchazimuthsoften;         // sine squared at softening onset; 0 = original force
+    double branchazimuthlimit;          // hard deviation from birth azimuth in radians; 0 = off
     surfaceptr branchsrf;              // if set, branch only within branchsrfdist of this surface; NULL = no gate
     double branchsrfdist;              // capture distance from branchsrf for branch nucleation, length units
     compartptr branchcmpt;             // if set, branch only inside this compartment; NULL = no gate
@@ -915,6 +923,7 @@ typedef struct filamentsuperstruct {
     int nspring;               // number of junctions that close loops (not rigid)
     int boxlists;              // 1 if filaments are listed in the virtual boxes, because something needs them
     int contacton;             // 1 if the last time step had filament contact forces
+    char failurefile[STRCHAR]; // optional implicit-solver diagnostic, relative to model directory
 } * filamentssptr;
 
 

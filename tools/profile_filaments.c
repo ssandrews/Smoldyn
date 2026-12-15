@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <limits.h>
 #include "SimCommand.h"
 #include "smoldyn.h"
 #include "smoldynfuncs.h"
@@ -15,12 +16,13 @@
 filamentptr filAlloc(filamentptr fil,int maxseg,int maxbranch,int maxsequence);
 int filAddSegment(filamentptr fil,const double *pos,double length,const double *angle,double thick,char end);
 void filNodes2Angles(filamentptr fil,int lo,int hi);
+enum FilEndState filstring2FES(const char *string);
 double filBranchAzimuth(const filjunctionptr joint);
 filjunctionptr filAddJunction(filamentptr fil,char end,filamentptr target,int node,int bend);
 enum CMDcode cmdprintFilaments(simptr sim,cmdptr cmd,char *line);
 double gaussrandD(void);
 #define REQUIRE(x) do {if(!(x)) {fprintf(stderr,"Profile failed at line %d: %s\n",__LINE__,#x);exit(1);}} while(0)
-typedef struct {filamentptr fil;char parent[STRCHAR];} Record;
+typedef struct {filamentptr fil;char attach[2][STRCHARLONG];int legacy;} Record;
 static void counts(simptr sim,int *filaments,int *segments,int *growing) {
  int ft,f;*filaments=*segments=*growing=0;
  for(ft=0;ft<sim->filss->ntype;ft++) {
@@ -56,18 +58,27 @@ static void writeState(simptr sim) {
 }
 static void snapshot(simptr sim,const char *path) {
  FILE *file=fopen(path,"r");Record *records=NULL;int n=0,capacity=0,i,j,d,ft,nseg,capped;
- char token[STRCHAR],name[STRCHAR],parent[STRCHAR],*colon;double time,bank,angle[3]={0,0,0};
+ char token[STRCHAR],name[STRCHAR],attach[2][STRCHARLONG],state[2][STRCHAR],*colon;double time,angle[3]={0,0,0};
  REQUIRE(file);
  while(fscanf(file,"%255s",token)==1) {
-  filamenttypeptr t=NULL;filamentptr fil;double start[3]={0,0,0};
+  filamenttypeptr t=NULL;filamentptr fil;double start[3]={0,0,0};int legacy;
+  if(!strcmp(token,"LENGTH")) {
+   double nominal;REQUIRE(fscanf(file,"%lf %255s %lf",&time,name,&nominal)==3);continue;
+  }
   REQUIRE(!strcmp(token,"FIL"));
-  REQUIRE(fscanf(file,"%lf %255s %d %255s %d",&time,name,&nseg,parent,&capped)==5);
+  REQUIRE(fscanf(file,"%lf %255s %d %4095s %4095s",&time,name,&nseg,attach[0],attach[1])==5);
+  REQUIRE(!n || time==sim->time);
+  legacy=!strcmp(attach[1],"0") || !strcmp(attach[1],"1");
+  if(legacy) {capped=atoi(attach[1]);strcpy(attach[1],"-");}
+  else REQUIRE(fscanf(file,"%255s %255s",state[0],state[1])==2);
   REQUIRE(nseg>0);colon=strchr(name,':');REQUIRE(colon);*colon++=0;
   for(ft=0;ft<sim->filss->ntype;ft++) if(!strcmp(sim->filss->filtypes[ft]->ftname,name)) t=sim->filss->filtypes[ft];
   REQUIRE(t);fil=filAddFilament(t,colon);REQUIRE(fil);
   for(i=0;i<nseg;i++) REQUIRE(!filAddSegment(fil,start,t->stdlen,angle,1,'b'));
   for(i=0;i<=nseg;i++) for(d=0;d<sim->dim;d++) REQUIRE(fscanf(file,"%lf",&fil->nodes[i][d])==1);
-  REQUIRE(fscanf(file,"%lf",&bank)==1);fil->lenbank[1]=bank;fil->endstate[1]=capped?1:0;
+  if(legacy) {
+   REQUIRE(fscanf(file,"%lf",&fil->lenbank[1])==1);fil->endstate[1]=capped?FEScapped:FESopen;
+  } else for(i=0;i<2;i++) fil->endstate[i]=filstring2FES(state[i]);
   /* Avoid a degenerate up vector for a nearly vertical first segment. */
   {double z=fil->nodes[1][2]-fil->nodes[0][2],len=0;
    for(d=0;d<sim->dim;d++) {double dx=fil->nodes[1][d]-fil->nodes[0][d];len+=dx*dx;}
@@ -75,36 +86,57 @@ static void snapshot(simptr sim,const char *path) {
   }
   filNodes2Angles(fil,-1,-1);sim->time=time;
   if(n==capacity) {capacity=capacity?capacity*2:64;records=(Record*)realloc(records,capacity*sizeof(*records));REQUIRE(records);}
-  records[n].fil=fil;strcpy(records[n++].parent,parent);
+  records[n].fil=fil;records[n].legacy=legacy;
+  for(i=0;i<2;i++) strcpy(records[n].attach[i],attach[i]);
+  n++;
   /* Auto names in subsequent branching must not collide with loaded names. */
   {int index;if(sscanf(colon,"actin.%d",&index)==1 && t->autonamenum<=index) t->autonamenum=index+1;}
  }
  REQUIRE(n>0);fclose(file);
- for(i=0;i<n;i++) if(strcmp(records[i].parent,"-")) {
-  filamentptr mother=NULL,daughter=records[i].fil;int spot=-1;double best=1e100;
-  for(j=0;j<n;j++) if(!strcmp(records[j].fil->filname,records[i].parent)) mother=records[j].fil;
-  REQUIRE(mother);
-  for(j=1;j<=mother->nseg;j++) {double dist=0;
-   for(d=0;d<sim->dim;d++) {double dx=mother->nodes[j][d]-daughter->nodes[0][d];dist+=dx*dx;}
-   if(dist<best) {best=dist;spot=j-1;}
+ /* Current FIL records carry both attachment indices, but not material
+    frames or the original birth azimuths. Reconstruct them for timing. */
+ for(i=0;i<n;i++) for(int e=0;e<2;e++) if(strcmp(records[i].attach[e],"-")) {
+  filamentptr mother=NULL,daughter=records[i].fil;
+  int spot=-1,end=e?daughter->nseg:0;double best=1e100;
+  char *target=records[i].attach[e],*type=NULL;
+  filjunctionptr joint;
+  if(!records[i].legacy) {
+   char *last=strrchr(target,':'),*stop;long parsed;
+   REQUIRE(last);parsed=strtol(last+1,&stop,10);REQUIRE(stop!=last+1 && !*stop && parsed>=0 && parsed<=INT_MAX);
+   spot=(int)parsed;*last=0;type=target;target=strchr(type,':');REQUIRE(target);*target++=0;
   }
-  REQUIRE(best<1e-10);REQUIRE(filAddJunction(daughter,'m',mother,spot+1,0));
-  for(d=0;d<sim->dim;d++) daughter->nodes[0][d]=mother->nodes[spot+1][d];
-  filNodes2Angles(daughter,-1,-1);daughter->endjunct[0]->azim0=filBranchAzimuth(daughter->endjunct[0]);
+  for(j=0;j<n;j++) if(!strcmp(records[j].fil->filname,target) &&
+                        (!type || !strcmp(records[j].fil->filtype->ftname,type))) mother=records[j].fil;
+  REQUIRE(mother);
+  if(records[i].legacy) for(j=1;j<=mother->nseg;j++) {
+   double dist=0;
+   for(d=0;d<sim->dim;d++) {double dx=mother->nodes[j][d]-daughter->nodes[end][d];dist+=dx*dx;}
+   if(dist<best) {best=dist;spot=j;}
+  }
+  REQUIRE(spot>=0 && spot<=mother->nseg && (!records[i].legacy || best<1e-10));
+  joint=filAddJunction(daughter,e?'p':'m',mother,spot,0);REQUIRE(joint);
+  if(joint->rigid) for(d=0;d<sim->dim;d++) daughter->nodes[end][d]=mother->nodes[spot][d];
+  filNodes2Angles(daughter,-1,-1);joint->azim0=filBranchAzimuth(joint);
  }
  free(records);
 }
 int main(int argc,char **argv) {
- simptr sim=NULL;cmdptr cmd;FILE *metrics;int steps,warmup,timers,repeats,i,er;
+ simptr sim=NULL;cmdptr cmd;FILE *metrics;int steps,warmup,timers,repeats,i,er,normalize=0,recovery_after=-1;
  int f0,s0,g0,f1,s1,g1;double start,wall,initialization,outputwall;
  unsigned long long rebuilds,evaluations,blockedgrowth,blockedbranches;
  struct filamentstericstruct *w;
- REQUIRE(argc==7 || (argc==8 && !strcmp(argv[7],"--fixed-initial-lengths")));steps=atoi(argv[3]);warmup=atoi(argv[4]);timers=atoi(argv[5]);repeats=atoi(argv[6]);
+ REQUIRE(argc>=7);
+ for(i=7;i<argc;i++) {
+  if(!strcmp(argv[i],"--fixed-initial-lengths")) normalize=1;
+  else if(!strcmp(argv[i],"--recovery-after") && i+1<argc) {recovery_after=atoi(argv[++i]);REQUIRE(recovery_after>=0);}
+  else REQUIRE(0);
+ }
+ steps=atoi(argv[3]);warmup=atoi(argv[4]);timers=atoi(argv[5]);repeats=atoi(argv[6]);
  REQUIRE(steps>0 && warmup>=0 && repeats>0);
  start=smolProfileClock();REQUIRE(!simInitAndLoad("",argv[1],&sim,"tq",NULL));
  if(strcmp(argv[2],"-")) snapshot(sim,argv[2]);
  REQUIRE(!simUpdateAndDisplay(sim));REQUIRE(!scmdopenfiles(sim->cmds,1));
- if(argc==8) {
+ if(normalize) {
   int ft,f,j,d,done=0,progress;unsigned char *ready;FILE *initial;
   REQUIRE(!filStericPrepare(sim));REQUIRE(!filStericPrepareMovement(sim));w=sim->filss->steric;
   ready=(unsigned char*)calloc((size_t)w->nfilament,1);REQUIRE(ready);
@@ -154,7 +186,15 @@ int main(int argc,char **argv) {
  w=sim->filss->steric;REQUIRE(w);counts(sim,&f0,&s0,&g0);
  rebuilds=w->rebuilds;evaluations=w->evaluations;blockedgrowth=w->blockedgrowth;blockedbranches=w->blockedbranches;
  smolProfileReset();smolProfileDetail=timers!=2;smolProfileActive=timers;start=smolProfileClock();
- for(i=0;i<steps;i++) {SMOL_PROFILE_RUN(SP_STEP,er=simulatetimestep(sim));if(er) {fprintf(stderr,"Replay stopped: code %d, time %.17g, measured step %d\n",er,sim->time,i);filStericReport(sim);}REQUIRE(!er);}
+ for(i=0;i<steps;i++) {
+  if(i==recovery_after) {
+   for(int ft=0;ft<sim->filss->ntype;ft++) if(sim->filss->filtypes[ft]->dynamics==FDimplicitnetwork) sim->filss->filtypes[ft]->implicitrecovery=1;
+   fprintf(stderr,"Enabled implicit recovery at original step %d, time %.17g\n",i,sim->time);
+  }
+  SMOL_PROFILE_RUN(SP_STEP,er=simulatetimestep(sim));
+  if(recovery_after>=0 && i%1000==0) {fprintf(stderr,"Replay progress: %d steps, time %.9g\n",i,sim->time);fflush(stderr);}
+  if(er) {fprintf(stderr,"Replay stopped: code %d, time %.17g, measured step %d\n",er,sim->time,i);filStericReport(sim);}REQUIRE(!er);
+ }
  wall=smolProfileClock()-start;smolProfileActive=0;counts(sim,&f1,&s1,&g1);
  /* Isolated formatting + file flush cost at the measured final geometry. */
  cmd=scmdalloc();REQUIRE(cmd);cmd->cmds=sim->cmds;start=smolProfileClock();smolProfileActive=timers;
@@ -176,6 +216,8 @@ int main(int argc,char **argv) {
  fprintf(metrics,"\"filaments_start\":%d,\"segments_start\":%d,\"growing_start\":%d,\"filaments_end\":%d,\"segments_end\":%d,\"growing_end\":%d,\n",f0,s0,g0,f1,s1,g1);
  fprintf(metrics,"\"rebuilds\":%llu,\"force_evaluations\":%llu,\"blocked_growth\":%llu,\"blocked_branches\":%llu,\n",w->rebuilds-rebuilds,w->evaluations-evaluations,w->blockedgrowth-blockedgrowth,w->blockedbranches-blockedbranches);
  fprintf(metrics,"\"movement_rebuilds_total\":%llu,\"workers_requested\":%d,\"workers_selected\":%d,\n",w->movementrebuilds,sim->filss->workers,w->workersused);
- fprintf(metrics,"\"max_penetration\":%.12g,\"contact_relaxation\":%.12g,\n\"pairs_last\":%d,\"contacts_last\":%llu,\"boxes\":%d,\"occupied_boxes\":%d\n}\n",w->maxpenetration,w->contactbound,w->npair,w->contacts,sim->boxs->nbox,sim->boxs->nsegmentbox);
+ fprintf(metrics,"\"max_penetration\":%.12g,\"contact_relaxation\":%.12g,\n\"pairs_last\":%d,\"contacts_last\":%llu,\"boxes\":%d,\"occupied_boxes\":%d,\n",w->maxpenetration,w->contactbound,w->npair,w->contacts,sim->boxs->nbox,sim->boxs->nsegmentbox);
+ {unsigned long long inner,splits,rejected;int depth;filImplicitRecoveryStats(sim,&inner,&splits,&rejected,&depth);
+  fprintf(metrics,"\"inner_retries\":%llu,\"bridge_splits\":%llu,\"rejected_attempts\":%llu,\"recovery_depth\":%d\n}\n",inner,splits,rejected,depth);}
  fclose(metrics);simfree(sim);return 0;
 }

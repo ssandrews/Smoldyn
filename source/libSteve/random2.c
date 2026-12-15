@@ -181,6 +181,30 @@ double gaussrandD() {
 		gaussianDSet=0;
 		return gaussianDSaved; }}
 
+int gaussrandDPrepare(double *values,int count) {
+	int i=0,first;
+	if(count<=0) return 0;
+	if(gaussianDSet) {values[i++]=gaussianDSaved;gaussianDSet=0;}
+	first=i;
+	for(;i+1<count;i+=2) {
+		double v1,v2,r;
+		do {v1=2.0*randCOD()-1.0;v2=2.0*randCOD()-1.0;r=v1*v1+v2*v2;} while(r>=1||r==0);
+		values[i]=v2;values[i+1]=v1;
+	}
+	/* The final unpaired draw must leave the scalar Gaussian cache identical. */
+	if(i<count) values[i]=gaussrandD();
+	return first;
+}
+
+void gaussrandDTransform(double *values,int first,int stop) {
+	int i;
+	for(i=first;i+1<stop;i+=2) {
+		double v1=values[i+1],v2=values[i],r=v1*v1+v2*v2;
+		double fac=sqrt(-2.0*log(r)/r);
+		values[i]=v2*fac;values[i+1]=v1*fac;
+	}
+}
+
 
 float gaussrandF() {
 	float fac,r,v1,v2;

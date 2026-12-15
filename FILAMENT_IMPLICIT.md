@@ -41,6 +41,12 @@ blocks with analytic local stretching/bending approximations. Every mobile
 implicit type must select the same option. See [FILAMENT_PRECONDITIONER.md](FILAMENT_PRECONDITIONER.md)
 for the coordinate adaptation, memory cost, limitations and measured results.
 
+`implicit_preconditioner banded_isotropic` is an additional opt-in for
+fixed-length Brownian networks. It substitutes axis-separated pentadiagonal
+bending blocks for the full translational bands, while retaining shared-node
+drag, the constraint correction and full nonlinear force acceptance. See
+[the Brownian optimization notes](FILAMENT_BROWNIAN_OPTIMIZATION.md).
+
 `steric_substeps` still divides the outer step for **all** mechanics, including
 this method, even with sterics disabled. The mechanical step is
 `h = time_step / max(steric_substeps)`. Capping, branching and elongation remain
@@ -84,12 +90,14 @@ independently. Contact-pair preparation and large pointwise solver corrections
 are also threaded; contact accumulation and Krylov dot products retain their
 original serial order. See `FILAMENT_WORKERS.md` for thresholds and ownership.
 
-A line search rejects corrections that do not reduce the residual. Invalid
-geometry, exhausted iterations, or failure to satisfy the residual tolerance
-stops the simulation with an error. All mechanical substeps of that outer interval
-are restored using existing spare filament work arrays. Chemistry already applied
-at the start of the interval is retained; this is a fatal-stop diagnostic, not a
-complete simulation checkpoint or an automatic retry mechanism.
+A line search rejects corrections that do not sufficiently reduce the residual.
+Checked recovery now tightens the inner solve, uses geometry-aware probes, and
+can subdivide a failed mechanical interval with Brownian bridging. See
+[FILAMENT_IMPLICIT_RECOVERY.md](FILAMENT_IMPLICIT_RECOVERY.md) for controls,
+bounds and validation. If recovery is exhausted, all mechanical substeps of that
+outer interval are restored using existing spare filament work arrays. Chemistry
+already applied is retained; that terminal state is not a complete restart
+checkpoint. `implicit_recovery 0` restores the legacy no-recovery behavior.
 
 This follows the Newton/Krylov approach described in the primary
 [SUNDIALS mathematical documentation](https://sundials.readthedocs.io/en/develop/cvode/Mathematics_link.html).
@@ -114,11 +122,60 @@ No timestep, tolerance, iteration limit, chemical rate, or input keyword changes
 are required. Native checks verify the ordinary-angle force, continuity at the
 guard edge, and vanishing forces on both sides of both poles.
 
+## Smooth azimuth torque across a half turn
+
+Set `branch_azimuth_spring periodic` inside the filament type to use
+`-kaz * sin(dphi)` in place of the wrapped harmonic torque `-kaz * dphi`.
+Both have the same local stiffness about the recorded birth azimuth. At
+large deviations the periodic spring is weaker and passes continuously
+through zero at ±π, where the harmonic law jumps. The existing polar
+spring, daughter-only force couple, and near-parallel guard are retained.
+The default is `harmonic` for compatibility with existing inputs.
+
+Use `branch_azimuth_spring periodic_soft` to keep the same small-angle stiffness
+but reduce the azimuth response at large phase errors. It uses
+`-kaz * sin(dphi) * cos(dphi/2)^2`. The torque and its angular slope both
+vanish at a half turn. This weakens the pull back toward the preferred
+azimuth at large errors; it does not constrain or lock the branch. The
+cached force operator differentiates the same law. The polar taper remains
+independently controlled by `branch_azimuth_soften_angle`.
+
+The cached Jacobian differentiates the selected law, including the
+`cos(dphi)` slope and the existing geometry derivatives. Native
+regressions compare forces and cached products across the half-turn wrap
+for both elastic and fixed lengths. The periodic law addresses the azimuth
+jump observed at 3.3666 s in the elastic free-growth replay. It does not
+change the steric force or prevent large overlaps at growing tips.
+
+For branches that fold well before the legacy 5.7 degree guard, use
+`branch_azimuth_soften_angle 0.7853981633974483` inside the filament type
+(45 degrees in radians). This option is independent of the choice of
+periodic or harmonic azimuth spring. The default, 0, preserves the previous
+force. Nonzero values range from `asin(0.1)` to `pi/2`.
+
+When the tangents are within the selected angle of either parallel or
+antiparallel, let `q = sin(theta)^2`, `q0 = sin(soften_angle)^2`, and
+`u = q/q0`. The softened force replaces the original `1/q` weight by
+`u*(3-2*u)/q0`. It matches the value and slope at the onset and fades
+toward zero as the tangents align. The cached operator differentiates
+this weight. At 45 degrees or farther from either pole the usual force
+is unchanged, including at the 77 degree rest angle. The force law does
+not constrain the twist angle or cap forces caused by a short segment.
+
+For the captured elastic junction at 12.9 degrees, the 45 degree option
+gives about 2.8% of the previous azimuth force at the same coordinates
+and azimuth. This is a numerical regularization of the existing
+daughter-side couple; the polar spring and the absence of an azimuth
+reaction couple on the mother are unchanged. It is not a measured
+junction stiffness law.
+
 ## Brownian forces
 
-Thermal forces are drawn once per mechanical substep, in the existing serial RNG
-order, and held fixed through Newton iterations, Jacobian products, and rejected
-line-search trials. An unsuccessful solve does not redraw or automatically retry.
+Thermal forces are drawn once per requested mechanical interval in native RNG
+order, and held fixed through Newton iterations, Jacobian products and rejected
+line-search trials. Stricter solves reuse the same sample. If bounded subdivision
+is needed, conditional Brownian bridges preserve the sampled parent increment;
+the parent is never discarded and redrawn until an easier solve happens.
 Disabling Brownian movement retains `kT` for seed geometry and branch spread.
 
 Implicit damping changes thermal fluctuations at finite timestep. For the scalar

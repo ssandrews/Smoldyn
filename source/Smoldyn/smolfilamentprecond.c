@@ -19,7 +19,7 @@
 
 struct filamentprecondstruct {
  size_t capacity;
- int width,workers;
+ int width,stride,workers;
  double *storage,*factor,*rhs,*stiffness,*scale,*weight;
  const double *diagonal; /* borrowed rotational scaling, valid through GMRES */
 };
@@ -112,6 +112,54 @@ static void filPrecondElastic(simptr sim,int f,struct filamentprecondstruct *p) 
  filPrecondJunction(sim,fil,band,width);
 }
 
+/* Cheap optional surrogate for constrained Brownian chains. Each Cartesian
+   axis has its own pentadiagonal bending block. The isotropic second-difference
+   energy deliberately overestimates longitudinal bending; the original SHAKE
+   tangent/Schur correction still supplies the physical constraint response.
+   Only the preconditioner changes, never the force or Newton acceptance test. */
+static void filPrecondIsotropic(simptr sim,int f,struct filamentprecondstruct *p) {
+ struct filamentstericstruct *w=sim->filss->steric;
+ FilStericFilament *record=&w->filaments[f];filamentptr fil=record->fil;
+ filamenttypeptr t=fil->filtype;int dim=sim->dim,j,d,a,b;
+ double *band,k,g[3]={1,-2,1};
+ if(record->nodeoffset<0 || t->dynamics==FDnone) return;
+ band=p->factor+(size_t)dim*record->nodeoffset*p->width;
+ memset(band,0,(size_t)dim*(fil->nseg+1)*p->width*sizeof(double));
+ for(j=1;j<fil->nseg;j++) {
+  double length=0.5*(fil->segments[j-1]->len+fil->segments[j]->len);
+  k=0.5*(fil->segments[j-1]->thk+fil->segments[j]->thk)*
+    fmax(0,fmax(t->kypr[0],dim==3?t->kypr[1]:0))/(length*length);
+  for(d=0;d<dim;d++) for(a=0;a<3;a++) for(b=0;b<=a;b++)
+   band[((size_t)dim*(j-1+a)+d)*p->width+a-b]+=k*g[a]*g[b];
+ }
+ /* An axis-separated surrogate also keeps compliant tips / elastic types
+    usable. Isotropic axial stiffness bounds each directional spring block. */
+ for(j=0;j<fil->nseg;j++) {
+  k=fmax(0,filSegmentStiffness(fil,j));
+  for(d=0;d<dim;d++) {
+   band[((size_t)dim*j+d)*p->width]+=k;
+   band[((size_t)dim*(j+1)+d)*p->width]+=k;
+   band[((size_t)dim*(j+1)+d)*p->width+1]-=k;
+  }
+ }
+ /* Freeze the opposite junction side and retain a positive local bound.
+    Long-range, anisotropic and azimuth coupling remain in the force operator. */
+ for(j=0;j<2+fil->njunct;j++) {
+  filjunctionptr joint=j<2?fil->endjunct[j]:fil->juncts[j-2];
+  double tm[3],td[3],lm,ld,c,s,kappa,theta,kaz,kj;int ma,mb,lo;
+  if(!joint || !joint->fil->nseg || !joint->target->nseg ||
+     !filJunctionGeometry(joint,dim,tm,td,&lm,&ld,&c,&s,&ma,&mb)) continue;
+  filJunctionParams(joint,dim,&kappa,&theta,&kaz,&kj);
+  lo=j<2?(joint->end=='m'?0:fil->nseg-1):(ma<mb?ma:mb);
+  k=fmax(0,kappa)/((j<2?ld:lm)*(j<2?ld:lm));
+  for(d=0;d<dim;d++) {
+   band[((size_t)dim*lo+d)*p->width]+=k;
+   band[((size_t)dim*(lo+1)+d)*p->width]+=k;
+   band[((size_t)dim*(lo+1)+d)*p->width+1]-=k;
+  }
+ }
+}
+
 static void filPrecondAddDiagonal(simptr sim,struct filamentprecondstruct *p,int node,int axis,double k) {
  struct filamentstericstruct *w=sim->filss->steric;int root=w->nodes[node].parent,d;
  if(axis>=0) p->stiffness[sim->dim*root+axis]+=k;
@@ -145,10 +193,35 @@ static void filPrecondOther(simptr sim,struct filamentprecondstruct *p) {
  }
 }
 
+/* Three scalar bands: no generic bandwidth loops or integer divisions in the
+   hot factor/solve. Keep the original full-band path unchanged for mode 1. */
+static int filPrecondFactorIsotropic(simptr sim,int f,struct filamentprecondstruct *p) {
+ struct filamentstericstruct *w=sim->filss->steric;FilStericFilament *record=&w->filaments[f];
+ int offset=record->nodeoffset,dim=sim->dim,j,d,root;double *a;
+ if(offset<0 || record->fil->filtype->dynamics==FDnone) return 0;
+ a=p->factor+(size_t)dim*offset*3;
+ for(j=0;j<=record->fil->nseg;j++) {
+  root=w->nodes[offset+j].parent;
+  for(d=0;d<dim;d++) {
+   double *row=a+3*(dim*j+d),v;
+   row[0]=1+sim->dt*p->scale[root]*p->scale[root]*p->stiffness[dim*root+d];
+   if(j>1) row[2]*=sim->dt*p->scale[root]*p->scale[w->nodes[offset+j-2].parent];
+   if(j>0) row[1]*=sim->dt*p->scale[root]*p->scale[w->nodes[offset+j-1].parent];
+   if(j>1) row[2]/=row[-6*dim];
+   if(j>0) row[1]=(row[1]-(j>1?row[2]*row[1-3*dim]:0))/row[-3*dim];
+   v=row[0]-row[1]*row[1]-row[2]*row[2];
+   if(!(v>0) || !isfinite(v)) return 1;
+   row[0]=sqrt(v);
+  }
+ }
+ return 0;
+}
+
 static int filPrecondFactor(simptr sim,int f,struct filamentprecondstruct *p) {
  struct filamentstericstruct *w=sim->filss->steric;FilStericFilament *record=&w->filaments[f];
  int offset=record->nodeoffset,dim=sim->dim,width=p->width,n,i,j,k,first,root;
  double *a,value,si,sj;
+ if(p->stride>1) return filPrecondFactorIsotropic(sim,f,p);
  if(offset<0 || record->fil->filtype->dynamics==FDnone) return 0;
  n=dim*(record->fil->nseg+1);a=p->factor+(size_t)dim*offset*width;
  for(i=0;i<n;i++) {
@@ -196,7 +269,10 @@ int filPrecondBuild(simptr sim,struct filamentprecondstruct **work,const double 
  struct filamentstericstruct *w=sim->filss->steric;struct filamentprecondstruct *p=*work;
  int dim=sim->dim,f,i,er=0;size_t count;double *s;
  if(!p) {p=(struct filamentprecondstruct*)calloc(1,sizeof(*p));if(!p) return 1;*work=p;}
- p->width=3*dim;p->diagonal=diagonal;p->workers=w->workersused>0?w->workersused:1;
+ p->stride=1;
+ for(f=0;f<w->nfilament;f++) if(w->filaments[f].fil->filtype->dynamics!=FDnone &&
+    w->filaments[f].fil->filtype->implicitpreconditioner==2) {p->stride=dim;break;}
+ p->width=p->stride==1?3*dim:3;p->diagonal=diagonal;p->workers=w->workersused>0?w->workersused:1;
  if((size_t)w->nnode>SIZE_MAX/((dim*p->width+2*dim+2)*sizeof(double))) return 1;
  count=(size_t)w->nnode*(dim*p->width+2*dim+2);
  if(count>p->capacity) {s=(double*)realloc(p->storage,count*sizeof(double));if(!s) return 1;p->storage=s;p->capacity=count;}
@@ -209,7 +285,9 @@ int filPrecondBuild(simptr sim,struct filamentprecondstruct **work,const double 
 #pragma omp parallel num_threads(p->workers) shared(er)
   {
 #pragma omp for schedule(static,1)
-   for(slot=0;slot<p->workers;slot++) for(int next=w->workfirst[slot];next>=0;next=w->filaments[next].worknext) filPrecondElastic(sim,next,p);
+   for(slot=0;slot<p->workers;slot++) for(int next=w->workfirst[slot];next>=0;next=w->filaments[next].worknext) {
+    if(p->stride>1) filPrecondIsotropic(sim,next,p);else filPrecondElastic(sim,next,p);
+   }
 #pragma omp single
    filPrecondAssembleDiagonal(sim,p);
 #pragma omp for schedule(static,1) reduction(|:er)
@@ -218,15 +296,40 @@ int filPrecondBuild(simptr sim,struct filamentprecondstruct **work,const double 
   return er;
  }
 #endif
- for(f=0;f<w->nfilament;f++) filPrecondElastic(sim,f,p);
+ for(f=0;f<w->nfilament;f++) {if(p->stride>1) filPrecondIsotropic(sim,f,p);else filPrecondElastic(sim,f,p);}
  filPrecondAssembleDiagonal(sim,p);
  for(f=0;f<w->nfilament;f++) er|=filPrecondFactor(sim,f,p);
  return er;
 }
 
+static void filPrecondSolveIsotropic(simptr sim,int f,struct filamentprecondstruct *p,const double *in) {
+ struct filamentstericstruct *w=sim->filss->steric;FilStericFilament *record=&w->filaments[f];
+ int offset=record->nodeoffset,dim=sim->dim,j,d,root,n=record->fil->nseg;
+ double *a,*rhs;
+ if(offset<0 || record->fil->filtype->dynamics==FDnone) return;
+ a=p->factor+(size_t)dim*offset*3;rhs=p->rhs+dim*offset;
+ for(j=0;j<=n;j++) {
+  root=w->nodes[offset+j].parent;
+  for(d=0;d<dim;d++) {
+   int i=dim*j+d;double *row=a+3*i;
+   double value=p->scale[root]>0?in[dim*root+d]*p->weight[root]/p->scale[root]:0;
+   if(j>0) value-=row[1]*rhs[i-dim];
+   if(j>1) value-=row[2]*rhs[i-2*dim];
+   rhs[i]=value/row[0];
+  }
+ }
+ for(j=n;j>=0;j--) for(d=0;d<dim;d++) {
+  int i=dim*j+d;double *row=a+3*i,value=rhs[i];
+  if(j<n) value-=row[3*dim+1]*rhs[i+dim];
+  if(j+1<n) value-=row[6*dim+2]*rhs[i+2*dim];
+  rhs[i]=value/row[0];
+ }
+}
+
 static void filPrecondSolve(simptr sim,int f,struct filamentprecondstruct *p,const double *in) {
  struct filamentstericstruct *w=sim->filss->steric;FilStericFilament *record=&w->filaments[f];
  int offset=record->nodeoffset,dim=sim->dim,width=p->width,n,i,j,root;double *rhs,*a;
+ if(p->stride>1) {filPrecondSolveIsotropic(sim,f,p,in);return;}
  if(offset<0 || record->fil->filtype->dynamics==FDnone) return;
  n=dim*(record->fil->nseg+1);rhs=p->rhs+dim*offset;a=p->factor+(size_t)dim*offset*width;
  for(i=0;i<n;i++) {

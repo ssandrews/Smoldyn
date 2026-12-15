@@ -13,6 +13,13 @@
 #include "smoldyn.h"
 #include "smoldynfuncs.h"
 #include "smolfilamentsteric.h"
+#include "Sphere.h"
+
+void filNodes2Angles(filamentptr fil,int lo,int hi);
+
+#define FIL_AZIMUTH_TOL 1e-9
+#define FIL_AZIMUTH_NEAR 0.01
+#define FIL_AZIMUTH_MIN_SIN 1e-4
 
 typedef struct fillengthedge {
  filamentptr fil;
@@ -24,6 +31,7 @@ typedef struct fillengthnode {
  double mobility,q[9],rhs[3],dual[3];
  int head,degree;
 } FilLengthNode;
+typedef struct filazimuthroot {int root;double g[3];} FilAzimuthRoot;
 struct filamentconstraintstruct {
  FilLengthEdge *edge;
  FilLengthNode *node;
@@ -33,6 +41,10 @@ struct filamentconstraintstruct {
  double *bicg;int maxbicg;
  unsigned long long topology,builds,projections,corrections,cyclesolves,fallbacks,lineariterations;
  double maxrelative,maxratio,norm;
+ FilAzimuthRoot *azimroots;
+ int azimcapacity,azimenabled,azimnear;
+ unsigned long long azimcorrections;
+ double azimratio;
 };
 
 int filLengthEnabled(const simptr sim) {
@@ -49,7 +61,7 @@ int filLengthEnabled(const simptr sim) {
 
 void filLengthFree(struct filamentconstraintstruct *p) {
  if(!p) return;
- free(p->edge);free(p->node);free(p->queue);free(p->order);free(p->mode);free(p->bicg);free(p->precwork);free(p);
+ free(p->edge);free(p->node);free(p->queue);free(p->order);free(p->mode);free(p->bicg);free(p->precwork);free(p->azimroots);free(p);
 }
 
 /* Length constraints are edges on physical roots, not on duplicate branch
@@ -85,7 +97,7 @@ int filLengthPrepare(simptr sim,struct filamentconstraintstruct **work) {
   if(w->filaments[f].fil->nseg>INT_MAX-n) return 1;
   n+=w->filaments[f].fil->nseg-(w->filaments[f].fil->filtype->elongmodel && (w->filaments[f].fil->endstate[1]!=FEScapped) && w->filaments[f].fil->nseg>0?1:0);
  }
- if(!n) {if(p) p->n=0;return 0;}
+ if(!n) {if(p) {p->n=0;p->azimenabled=p->azimnear=0;}return 0;}
  if(!p) {p=(struct filamentconstraintstruct*)calloc(1,sizeof(*p));if(!p) return 1;*work=p;rebuild=1;}
  if(n>INT_MAX/2 || (size_t)n>SIZE_MAX/sizeof(FilLengthEdge) || (size_t)w->nnode>SIZE_MAX/sizeof(FilLengthNode)) return 1;
  if(n>p->maxedge) {
@@ -100,9 +112,11 @@ int filLengthPrepare(simptr sim,struct filamentconstraintstruct **work) {
   buffer=realloc(p->mode,(size_t)sim->filss->ntype*sizeof(*p->mode));if(!buffer) return 1;p->mode=(int*)buffer;p->maxtype=sim->filss->ntype;rebuild=1;
  }
  if(p->n!=n || p->nnode!=w->nnode || p->ntype!=sim->filss->ntype || p->topology!=w->movementrebuilds) rebuild=1;
+ p->azimenabled=p->azimnear=0;
  for(ft=0;ft<sim->filss->ntype;ft++) {
   filamenttypeptr t=sim->filss->filtypes[ft];int mode=t->klen<0 && t->dynamics!=FDnone;
   if(mode && t->elongmodel) hybrid=1;
+  if(mode && t->branchazimuthlimit>0) p->azimenabled=1;
   if(!rebuild && p->mode[ft]!=mode) rebuild=1;
   p->mode[ft]=mode;
  }
@@ -292,6 +306,116 @@ int filLengthProject(simptr sim,struct filamentconstraintstruct *p) {
  return 1;
 }
 
+/* Every node copy of a shared root must follow a constraint displacement,
+   including a daughter's node 0 and the corresponding mother's node. */
+static void filAzimuthShift(const struct filamentstericstruct *w,int root,int d,double dx) {
+ for(int i=w->memberfirst[root];i>=0;i=w->membernext[i])
+  w->nodes[i].fil->nodes[w->nodes[i].node][d]+=dx;
+}
+
+/* One mobility-weighted local inequality correction. The daughter segment
+   and the mother-frame prefix give the Cartesian gradient; differentiating
+   the real material-frame function also includes changes in the mother axis
+   and the effect of upstream bending on the reference frame. The local
+   mother roll changes azimuth by -1 rad/rad. Lengths are retracted by SHAKE
+   after the reaction, rather than rotating a whole daughter subtree. */
+static int filAzimuthCorrect(simptr sim,struct filamentconstraintstruct *p,filjunctionptr joint,double excess) {
+ struct filamentstericstruct *w=sim->filss->steric;
+ filamentptr mother=joint->target,daughter=joint->fil;
+ int ref=joint->node>0?joint->node-1:0,used=0;
+ int n=ref+4,near=joint->end=='m'?0:daughter->nseg,far=near?near-1:1;
+ double den=0,rotate,eps=1e-6*daughter->filtype->stdlen,scale;
+ if(n>p->azimcapacity) {
+  FilAzimuthRoot *next=(FilAzimuthRoot*)realloc(p->azimroots,(size_t)n*sizeof(*next));
+  if(!next) return 1;
+  p->azimroots=next;p->azimcapacity=n;
+ }
+ for(int k=0;k<n;k++) {
+  int i=k<=ref+1?mother->stericnodeoffset+k:daughter->stericnodeoffset+(k==ref+2?near:far);
+  int root=w->nodes[i].parent,j=0;
+  if(p->node[root].mobility<=0) continue;
+  for(;j<used;j++) if(p->azimroots[j].root==root) break;
+  if(j==used) p->azimroots[used++].root=root;
+ }
+ for(int k=0;k<used;k++) {
+  int root=p->azimroots[k].root;
+  for(int d=0;d<3;d++) {
+   double plus,minus;
+   int good;
+   double saved=w->nodes[root].fil->nodes[w->nodes[root].node][d];
+   filAzimuthShift(w,root,d,eps);filNodes2Angles(mother,-1,-1);good=filBranchDazim(joint,&plus);
+   filAzimuthShift(w,root,d,-2*eps);filNodes2Angles(mother,-1,-1);good&=filBranchDazim(joint,&minus);
+   for(int i=w->memberfirst[root];i>=0;i=w->membernext[i]) w->nodes[i].fil->nodes[w->nodes[i].node][d]=saved;
+   if(!good) {filNodes2Angles(mother,-1,-1);return 1;}
+   double g=atan2(sin(plus-minus),cos(plus-minus))/(2*eps);
+   p->azimroots[k].g[d]=g;den+=g*g*p->node[root].mobility;
+  }
+ }
+ rotate=mother->filtype->dynamics==FDnone?0:mother->filtype->mobility*filSegRollMobility(mother,ref);
+ den+=rotate;
+ if(!(den>0) || !isfinite(den)) {filNodes2Angles(mother,-1,-1);return 1;}
+ scale=copysign(fmin(fabs(excess),0.2),excess)/den;
+ if(rotate>0) {
+  if(ref) mother->segments[ref]->ypr[2]+=scale*rotate;
+  else {
+   double axis[3];
+   for(int d=0;d<3;d++) axis[d]=mother->nodes[1][d]-mother->nodes[0][d];
+   Sph_RotateVectorAxisAngle(mother->seg0up,axis,scale*rotate,mother->seg0up);
+  }
+ }
+ for(int k=0;k<used;k++) {
+  int root=p->azimroots[k].root;
+  for(int d=0;d<3;d++) filAzimuthShift(w,root,d,-scale*p->node[root].mobility*p->azimroots[k].g[d]);
+ }
+ return 0;
+}
+
+/* Called on length-feasible geometry with up-to-date material frames.
+   Unilateral: an inside trial receives no angular reaction. Alternate the
+   largest violated inequality and the existing length solve until both
+   hold. Reject infeasible trials using the normal Newton/bridge recovery. */
+int filLengthProjectAzimuth(simptr sim,struct filamentconstraintstruct *p) {
+ struct filamentstericstruct *w=sim->filss->steric;
+ filjunctionptr refining=NULL;
+ double target=0;
+ if(!p || !p->azimenabled) return 0;
+ for(int k=0;k<=p->limit;k++) {
+  filjunctionptr active=NULL,refine=NULL;
+  double excess=0,error=0;
+  p->azimnear=0;p->azimratio=0;
+  for(int i=0;i<sim->filss->njunct;i++) {
+   filjunctionptr j=sim->filss->junctlist[i];
+   double limit=j->fil->filtype->branchazimuthlimit,phi,tm[3],td[3],lm,ld,c,s,gap;
+   int ma,mb;
+   if(limit<=0 || !j->rigid || j->bend || !j->fil->nseg || !j->target->nseg) continue;
+   if(j->fil->stericnodeoffset<0 || j->target->stericnodeoffset<0) return 1;
+   if(!filJunctionGeometry(j,3,tm,td,&lm,&ld,&c,&s,&ma,&mb) || s<FIL_AZIMUTH_MIN_SIN || !filBranchDazim(j,&phi)) continue;
+   if(!isfinite(phi)) return 1;
+   gap=fabs(phi)-limit;p->azimratio=fmax(p->azimratio,fabs(phi)/limit);
+   if(gap>=-FIL_AZIMUTH_NEAR) p->azimnear=1;
+   if(j==refining && fabs(phi-target)>FIL_AZIMUTH_TOL) {refine=j;error=phi-target;}
+   if(gap>fabs(excess)+FIL_AZIMUTH_TOL) {active=j;excess=copysign(gap,phi);}
+  }
+  /* If SHAKE placed this correction slightly inside the interval, finish
+     projecting this originally outward trial onto its chosen boundary.
+     A new inward trial starts with no active set and stays free. */
+  if(refine) {active=refine;excess=error;}
+  else if(active) target=copysign(active->fil->filtype->branchazimuthlimit,excess);
+  if(!active) return 0;
+  refining=active;
+  if(k==p->limit || filAzimuthCorrect(sim,p,active,excess) || filLengthProject(sim,p)) return 1;
+  p->azimcorrections++;
+  for(int f=0;f<w->nfilament;f++) {
+   filamentptr fil=w->filaments[f].fil;
+   if(fil->nseg && fil->filtype->dynamics!=FDnone) filNodes2Angles(fil,-1,-1);
+  }
+ }
+ return 1;
+}
+
+int filLengthAzimuthEnabled(const struct filamentconstraintstruct *p) {return p && p->azimenabled;}
+int filLengthAzimuthNear(const struct filamentconstraintstruct *p) {return p && p->azimnear;}
+
 int filLengthSatisfied(struct filamentconstraintstruct *p) {return !p || !p->n || p->maxratio<=1;}
 
 /* Derivative of SHAKE retraction at the accepted Newton geometry:
@@ -352,4 +476,6 @@ void filLengthReport(simptr sim,struct filamentconstraintstruct *p) {
  filLengthMeasure(sim,p);
  simLog(sim,2,"  fixed lengths: %i segments, %llu trial projections, %llu geometric corrections, %llu topology builds; max relative error %g (tolerance ratio %g)\n",p->n,p->projections,p->corrections,p->builds,p->maxrelative,p->maxratio);
  simLog(sim,2,"  constraint linear solves: %s, %llu BiCGSTAB solves, %llu singular-pivot fallbacks, %llu Krylov iterations\n",p->forest?"forest elimination":"general sparse",p->cyclesolves,p->fallbacks,p->lineariterations);
+ if(p->azimenabled)
+  simLog(sim,2,"  branch azimuth bound: %llu trial corrections, last scanned max fraction of limit %g\n",p->azimcorrections,p->azimratio);
 }

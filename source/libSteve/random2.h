@@ -185,6 +185,12 @@ int poisrandD(double xm);
 int poisrandF(float xm);
 float binomialrandF(float p,int n);
 double gaussrandD();
+/* Ordered preparation for parallel Box-Muller conversion. Prepare consumes
+   the same global stream/cache as count scalar calls. It returns the first
+   unfinished pair; convert pairs [first,count-1), step 2, with Transform.
+   Prepare is serial-only; disjoint Transform ranges may run concurrently. */
+int gaussrandDPrepare(double *values,int count);
+void gaussrandDTransform(double *values,int first,int stop);
 float gaussrandF();
 void circlerandD(double *x,double radius);
 double gaussrandtruncOCD(double mean,double stddev,double low, double high);

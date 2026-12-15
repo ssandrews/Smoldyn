@@ -1,5 +1,9 @@
 # Cached movement and optional filament workers
 
+The November 10 Brownian extension parallelizes Gaussian conversion and
+force/roll scaling while retaining the native random stream. See
+[FILAMENT_BROWNIAN_OPTIMIZATION.md](FILAMENT_BROWNIAN_OPTIMIZATION.md).
+
 > Updated for upstream integration on 10 November 2026: see [compatibility choices and validation](UPSTREAM_INTEGRATION_2026-11-10.md). Native junction/end-state names and shared box storage supersede older implementation descriptions below. Historical timing tables describe their original revisions, not a new benchmark of the merged engine.
 
 ## Run choices
@@ -32,9 +36,10 @@ Worker count does not change timestep, substeps, rates, mobility or forces.
 `brownian_motion 0` inside a filament-type block disables its mechanical thermal
 forces; `1` restores them (the default). It leaves `kT` and its use for random
 seed/growth geometry and derived branch-angle spread intact. Elastic, wall and
-contact forces still move nodes. Gaussian draws are retained to preserve the
-existing RNG consumption order, so this switch is not a noise-generation speed
-optimization. Runtime changes invalidate the cached thermal forces.
+contact forces still move nodes. Disabled types do not draw mechanical noise;
+enabled types preserve their native draw order across worker counts. Runtime
+changes invalidate the cached thermal forces. Switching Brownian motion changes
+subsequent chemistry draws, so on/off runs do not share an identical RNG path.
 
 From the project folder, use the updated headless executable:
 
@@ -93,7 +98,7 @@ The existing roll convention and force summation order are retained.
 Each mechanical substep follows this sequence:
 
 ```text
-serial Brownian noise preparation in original filament/node order
+ordered uniform draws, then parallel Gaussian conversion and thermal scaling
 parallel ordinary forces, one filament owned by one worker
 serial contact preparation and contact-force accumulation
 parallel ordered shared-node force gathers, then common positions
@@ -110,8 +115,10 @@ worker-count changes. Work slots are dispatched through OpenMP worksharing, so
 an actual team smaller than requested still processes every slot. OpenMP reuses
 its worker pool; no OS threads or processes are created per filament.
 
-Brownian generation remains serial because the original Gaussian generator has
-shared state. Contact additions retain their pair order; shared-node sums now
+The shared generator's uniform draws and rejection decisions remain serial;
+Box-Muller conversion and private thermal-cache writes run on workers. The
+saved Gaussian and subsequent draws match the scalar generator exactly.
+Contact additions retain their pair order; shared-node sums now
 use independent ordered gathers. Full-precision checks verify that worker choices
 preserve coordinates, material frames, growth/capping state and subsequent draws.
 

@@ -208,3 +208,44 @@ Upstream source reviewed: [ssandrews/Smoldyn, smolfilament.c](https://github.com
 reported modification 2026-10-29. The source excerpt and exact compatibility scope
 are recorded in the report. This is an extension of the current exploratory fork,
 not a merge or certification of the complete upstream branch.
+## Optional hard branch azimuth limit
+
+For 3D Newton `implicit_network` with `force_length < 0` and all segments
+constrained (including the tip), set inside the filament type:
+
+```text
+branch_azimuth_limit 1.5707963267948966
+```
+
+This bounds the signed azimuth error of a rigid branch junction to ±90°
+about its recorded birth orientation in the mother's material frame.
+The number is in radians; `0` disables it. The existing azimuth and
+polar springs still act inside the range. End-to-end joins and flexible
+loop closures are outside the scope of the bound. If the birth azimuth is
+missing or the tangents are almost parallel or antiparallel
+(`sin(polar angle) < 1e-4`), there is no well-defined angle to constrain.
+
+After length projection and material-frame construction in each mechanical
+trial, a violating junction receives a local mobility-weighted correction.
+The Cartesian part includes both the daughter junction segment and the
+mother's material-frame prefix, with shared roots moved together and
+fixed roots excluded. The mother also receives a reaction in its
+reference-segment roll. The solver alternates this correction with the
+existing length projection until both constraints satisfy tolerance.
+It then evaluates confinement, sterics, and the nonlinear residual on
+that geometry. An inward trial has no angular reaction. These are
+sequential local constraint corrections; this is not an exact simultaneous
+complementarity solve for multiple interacting active bounds.
+
+In this opt-in mode, each accepted step carries forward the actual first
+segment's perpendicular material normal. It represents the same current
+frame and keeps the old reference vector from approaching the tangent
+as the filament bends.
+
+Near an angular bound the solver uses full projected finite-difference
+products instead of a cached derivative that knows only about the length
+constraints. Infeasible trials return through the normal Newton and Brownian
+bridge recovery without drawing new noise for a rejected trial. The optional
+summary counts angular corrections in all trials, including rejected ones.
+The bound is an experimental model setting and can change the compression
+response. It does not guard against every large Newton proposal.

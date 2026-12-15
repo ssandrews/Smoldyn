@@ -24,7 +24,7 @@ typedef struct filstericnode {
 /* Borrowed topology snapshots; positions, forces and mobilities remain live. */
 typedef struct filstericfilament {
   filamentptr fil;
-  int nseg,nbranch,branchstart,nodeoffset,worknext;
+  int nseg,nbranch,branchstart,nodeoffset,worknext,thermaloffset;
 } FilStericFilament;
 typedef struct filstericbranch {filamentptr daughter;int spot,rigid,bend;char end;} FilStericBranch;
 
@@ -48,6 +48,8 @@ struct filamentstericstruct {
   int maxcontact,maxchemready;
   int workfirst[256],scheduleworkers;
   int *memberfirst,*membernext,maxmember;
+  double *thermal;int maxthermal,thermalworkers;
+  unsigned long long thermalbatches;
 };
 
 double filNodeMobility(const filamentptr fil,int node);
@@ -55,10 +57,40 @@ double filContourLength(const filamentptr fil);
 int filEndLengthChange(simptr sim,filamentptr fil,int end,double length);
 int filParallelEndTransitions(simptr sim,filamenttypeptr type);
 int filParallelEndDynamics(simptr sim,filamenttypeptr type);
+void filSetThermalForces(filamentptr fil,const double *noise);
+void filPrepareNetworkThermal(simptr sim,int workers,int freshnoise);
 double filSegRollMobility(const filamentptr fil,int seg);
 int filJunctionGeometry(const filjunctionptr joint,int dim,double *tm,double *td,double *lm,double *ld,double *c,double *s,int *ma,int *mb);
 int filBranchDazim(const filjunctionptr joint,double *phi);
 void filJunctionParams(const filjunctionptr joint,int dim,double *kappa,double *theta,double *kaz,double *kj);
+/* Shared azimuth phase for the physical torque and its cached linearization.
+   cos(phi/2)^2 is (1+cos(phi))/2, without subtracting nearly equal
+   numbers at the half-turn seam. The wrapped angle is supplied by the caller. */
+static inline double filJunctionAzimuthPhase(enum FilAzimuthSpring mode,double phi,double *derivative) {
+ if(mode==FASharmonic) {
+  if(derivative) *derivative=1;
+  return phi;
+ }
+ double s=sin(phi);
+ if(mode==FASperiodicsoft) {
+  double c=cos(0.5*phi),weight=c*c;
+  if(derivative) *derivative=cos(phi)*weight-0.5*s*s;
+  return s*weight;
+ }
+ if(derivative) *derivative=cos(phi);
+ return s;
+}
+/* Optional smooth replacement for 1/q, q = sin(polar angle)^2. Match the
+   value and first derivative at onset; the force then vanishes as sin^3
+   near either pole. Shared by the physical force and its cached derivative. */
+static inline int filJunctionAzimuthWeight(double onset,double s,double *weight,double *slope) {
+ double q=s*s,u;
+ if(q>=onset) return 0;
+ u=q/onset;
+ *weight=u*(3-2*u)/onset;
+ if(slope) *slope=(3-4*u)/(onset*onset);
+ return 1;
+}
 int filContactOn(const filamentssptr filss);
 int filContactForces(simptr sim);
 
@@ -68,8 +100,12 @@ int filBoxesBuild(simptr sim,struct filamentstericstruct *work);
 int filImplicitEnabled(const simptr sim);
 int filImplicitSave(simptr sim,int restore);
 int filImplicitStep(simptr sim,int workers);
+void filImplicitSplitNoise(simptr sim,int workers,double *right);
+void filImplicitRecoveryStats(simptr sim,unsigned long long *inner,unsigned long long *splits,unsigned long long *rejected,int *depth);
 void filImplicitFree(struct filamentstericstruct *work);
 void filImplicitReport(simptr sim);
+filjunctionptr filImplicitDominantJunction(simptr sim,const double *residual,double tolerance,double *fraction);
+int filImplicitDetachFinish(simptr sim,int restore);
 /* Optional translational Schwarz blocks; material rotations stay diagonal. */
 struct filamentprecondstruct;
 int filPrecondBuild(simptr sim,struct filamentprecondstruct **work,const double *diagonal);
@@ -80,6 +116,8 @@ void filPrecondFree(struct filamentprecondstruct *work);
 struct filamentoperatorstruct;
 int filOperatorBuild(simptr sim,struct filamentoperatorstruct **work,int workers);
 int filOperatorApply(simptr sim,struct filamentoperatorstruct *work,const double *direction,double *out);
+int filOperatorGeometryBuild(simptr sim,struct filamentoperatorstruct **work);
+double filOperatorProbeLimit(simptr sim,struct filamentoperatorstruct *work,const double *direction,double epsilon);
 void filOperatorFree(struct filamentoperatorstruct *work);
 void filOperatorReport(simptr sim,struct filamentoperatorstruct *work);
 /* Network extension of upstream's negative-force_length/SHAKE convention. */
@@ -87,6 +125,9 @@ struct filamentconstraintstruct;
 int filLengthEnabled(const simptr sim);
 int filLengthPrepare(simptr sim,struct filamentconstraintstruct **work);
 int filLengthProject(simptr sim,struct filamentconstraintstruct *work);
+int filLengthProjectAzimuth(simptr sim,struct filamentconstraintstruct *work);
+int filLengthAzimuthEnabled(const struct filamentconstraintstruct *work);
+int filLengthAzimuthNear(const struct filamentconstraintstruct *work);
 int filLengthSatisfied(struct filamentconstraintstruct *work);
 int filLengthFreeze(simptr sim,struct filamentconstraintstruct *work,const double *diagonal);
 int filLengthTangent(simptr sim,struct filamentconstraintstruct *work,const double *in,double *out);
@@ -125,6 +166,7 @@ int filStericChemistry(simptr sim,int begin);
 void filStericReport(simptr sim);
 double filStericGeometry(segmentptr a,segmentptr b,double *s,double *t,double *normal);
 void filStericTrimBounds(segmentptr daughter,segmentptr mother,double *lo,double *hi);
+void filStericTrimDerivative(segmentptr daughter,segmentptr mother,const double *direction,double *dlo,double *dhi);
 double filStericTrim(segmentptr daughter,segmentptr mother);
 int filStericExcluded(segmentptr a,segmentptr b);
 

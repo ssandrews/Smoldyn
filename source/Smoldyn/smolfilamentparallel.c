@@ -2,10 +2,71 @@
    births retain their upstream serial order; private bank/state writes scale. */
 #include <math.h>
 #include <limits.h>
+#include <stdlib.h>
+#include <float.h>
+#include <stdint.h>
 #include "smoldyn.h"
 #include "smoldynfuncs.h"
 #include "smolfilamentsteric.h"
 #include "random2.h"
+
+/* Keep the upstream SFMT stream, rejection decisions and saved Gaussian in
+   native filament/node/roll order. Expensive Box-Muller transforms and thermal
+   amplitude/scatter use workers; no worker ever touches the global generator.
+   One cached buffer is reused. Allocation failure falls back before any draws. */
+void filPrepareNetworkThermal(simptr sim,int workers,int freshnoise) {
+ struct filamentstericstruct *w=sim->filss->steric;
+ int f,count=0,first=0,dim=sim->dim,overflow=0;
+ double *buffer;
+#ifndef _OPENMP
+ workers=1;(void)first;
+#endif
+ for(f=0;f<w->nfilament;f++) {
+  FilStericFilament *record=&w->filaments[f];filamentptr fil=record->fil;
+  record->thermaloffset=-1;
+  if(!fil->nseg || fil->filtype->dynamics==FDnone) continue;
+  if(freshnoise) fil->filwork->thermtime=-DBL_MAX;
+  if(workers>1 && fil->filtype->brownian && sim->time>fil->filwork->thermtime) {
+   size_t needed=(size_t)dim*((size_t)fil->nseg+1)+(dim==3?(size_t)fil->nseg:0);
+   if(needed>(size_t)(INT_MAX-count)) {overflow=1;break;}
+   record->thermaloffset=count;count+=(int)needed;
+  }
+ }
+ if((size_t)count>SIZE_MAX/sizeof(double)) overflow=1;
+ if(workers>1 && !overflow && count>w->maxthermal) {
+  buffer=(double*)realloc(w->thermal,(size_t)count*sizeof(double));
+  if(!buffer) overflow=1;else {w->thermal=buffer;w->maxthermal=count;}
+ }
+ if(workers<=1 || overflow) {
+  for(f=0;f<w->nfilament;f++) {
+   filamentptr fil=w->filaments[f].fil;
+   if(!fil->nseg || fil->filtype->dynamics==FDnone) continue;
+   if(freshnoise) fil->filwork->thermtime=-DBL_MAX;
+   filSetThermalForces(fil,NULL);
+  }
+  w->thermalworkers=1;return;
+ }
+ first=gaussrandDPrepare(w->thermal,count);
+ filWorkSchedule(sim,workers);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(workers)
+ {
+  /* Canonical pair index remains valid when an incoming cached draw makes
+     first odd, or the final draw needs to remain in the global saved cache. */
+#pragma omp for schedule(static)
+  for(int pair=0;pair<(count-first)/2;pair++)
+   gaussrandDTransform(w->thermal,first+2*pair,first+2*pair+2);
+#pragma omp for schedule(static,1)
+  for(int slot=0;slot<workers;slot++) for(int next=w->workfirst[slot];next>=0;next=w->filaments[next].worknext) {
+   FilStericFilament *record=&w->filaments[next];filamentptr fil=record->fil;
+   if(!fil->nseg || fil->filtype->dynamics==FDnone) continue;
+   if(record->thermaloffset>=0) filSetThermalForces(fil,w->thermal+record->thermaloffset);
+   else if(!fil->filtype->brownian) filSetThermalForces(fil,NULL);
+  }
+ }
+#endif
+ w->thermalworkers=count?workers:1;if(count) w->thermalbatches++;
+}
 
 int filParallelEndTransitions(simptr sim,filamenttypeptr type) {
  int workers=filWorkWorkers(sim,type->nfil,16384),f,e,s,t,any=0;

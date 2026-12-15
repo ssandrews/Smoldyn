@@ -37,7 +37,17 @@ int filStericEnabled(const simptr sim) {
 }
 
 int filStericValidate(const simptr sim) {
- int ft,d,ps,preconditioner=-1,method=-1,jacobian=-1;filamenttypeptr t;
+ int ft,d,ps,preconditioner=-1,method=-1,jacobian=-1,recovery=-1,bisections=-1,detachlimit=-1;double detachfraction=-1;filamenttypeptr t;
+ if(sim->filss) for(ft=0;ft<sim->filss->ntype;ft++) {
+  t=sim->filss->filtypes[ft];
+  if(t->implicitdetachfraction!=0 && t->dynamics!=FDimplicitnetwork) {
+   simLog(sim,9,"ERROR: junction-detachment recovery requires implicit_network dynamics\n");return 1;
+  }
+  if(t->branchazimuthlimit!=0 && (!(t->branchazimuthlimit>0 && t->branchazimuthlimit<acos(-1)) ||
+      sim->dim!=3 || t->dynamics!=FDimplicitnetwork || t->klen>=0 || t->elongmodel || t->implicitmethod)) {
+   simLog(sim,9,"ERROR: branch_azimuth_limit requires 3D implicit_network Newton dynamics with all segments of the type fixed in length\n");return 1;
+  }
+ }
  if(!filStericEnabled(sim) && !filImplicitEnabled(sim) && !filLengthEnabled(sim)) {
   /* Do not silently ignore a projected request on an uncoupled old method. */
   if(sim->filss) for(ft=0;ft<sim->filss->ntype;ft++) if(sim->filss->filtypes[ft]->implicitmethod || sim->filss->filtypes[ft]->implicitjacobian) {
@@ -62,9 +72,20 @@ int filStericValidate(const simptr sim) {
    simLog(sim,9,"ERROR: negative force_length requires implicit_network and a finite constraint_tolerance between 0 and 1\n");return 1;
   }
   if(t->klen<0 && t->dynamics!=FDnone && (t->kypr[0]<0 || (sim->dim==3 && (t->kypr[1]<0 || t->kypr[2]<0)))) {
-   simLog(sim,9,"ERROR: coupled fixed-length mode supports length constraints only; fixed-angle constraints require an upstream integrator\n");return 1;
+   simLog(sim,9,"ERROR: negative force_angle constraints require an upstream integrator\n");return 1;
   }
   if(t->dynamics==FDimplicitnetwork) {
+   if(!isfinite(t->implicitdetachfraction) || !(t->implicitdetachfraction==0 || (t->implicitdetachfraction>0.5 && t->implicitdetachfraction<=1)) ||
+       t->implicitdetachlimit<1 || t->implicitdetachlimit>16 ||
+       (detachfraction>=0 && detachfraction!=t->implicitdetachfraction) || (detachlimit>=0 && detachlimit!=t->implicitdetachlimit)) {
+    simLog(sim,9,"ERROR: implicit_network types must agree on implicit_junction_detach_fraction (0 or >0.5..1) and implicit_junction_detach_limit (1..16)\n");return 1;
+   }
+   detachfraction=t->implicitdetachfraction;detachlimit=t->implicitdetachlimit;
+   if(t->implicitrecovery<0 || t->implicitrecovery>1 || t->implicitbisections<0 || t->implicitbisections>8 ||
+       (recovery>=0 && recovery!=t->implicitrecovery) || (bisections>=0 && bisections!=t->implicitbisections)) {
+    simLog(sim,9,"ERROR: mobile implicit_network types must agree on implicit_recovery (0/1) and implicit_max_bisections (0..8)\n");return 1;
+   }
+   recovery=t->implicitrecovery;bisections=t->implicitbisections;
    if(t->implicitjacobian<0 || t->implicitjacobian>1 || (jacobian>=0 && jacobian!=t->implicitjacobian)) {
     simLog(sim,9,"ERROR: mobile implicit_network types must select the same implicit_jacobian (finite_difference or cached)\n");return 1;
    }
@@ -74,9 +95,9 @@ int filStericValidate(const simptr sim) {
     simLog(sim,9,"ERROR: mobile implicit_network types must select the same implicit_method and finite positive projected_tolerance\n");return 1;
    }
    method=t->implicitmethod;
-   if(t->implicitpreconditioner<0 || t->implicitpreconditioner>1 ||
+   if(t->implicitpreconditioner<0 || t->implicitpreconditioner>2 ||
        (preconditioner>=0 && preconditioner!=t->implicitpreconditioner)) {
-    simLog(sim,9,"ERROR: all mobile implicit_network types must select the same implicit_preconditioner (diagonal or banded)\n");return 1;
+    simLog(sim,9,"ERROR: all mobile implicit_network types must select the same implicit_preconditioner (diagonal, banded or banded_isotropic)\n");return 1;
    }
    preconditioner=t->implicitpreconditioner;
   }
@@ -106,7 +127,7 @@ void filStericFree(filamentssptr ss) {
  if(!ss || !(w=ss->steric)) return;
  free(w->segments);free(w->pairs);free(w->nodes);free(w->pending);
  free(w->filaments);free(w->branches);free(w->contact);free(w->chemready);
- free(w->memberfirst);free(w->membernext);
+ free(w->memberfirst);free(w->membernext);free(w->thermal);
  filImplicitFree(w);free(w);ss->steric=NULL;
 }
 
@@ -136,6 +157,42 @@ void filStericTrimBounds(segmentptr daughter,segmentptr mother,double *lo,double
 }
 double filStericTrim(segmentptr daughter,segmentptr mother) {
  double lo,hi;filStericTrimBounds(daughter,mother,&lo,&hi);return lo>0?lo:hi-1;
+}
+
+static double filStericLengthDirection(segmentptr segment,const double *v) {
+ filamentptr fil=segment->fil;simptr sim=fil->filtype->filss->sim;
+ struct filamentstericstruct *w=sim->filss->steric;double value=0;int d,off=fil->stericnodeoffset;
+ if(off<0 || !(segment->len>0)) return 0;
+ for(d=0;d<sim->dim;d++) {
+  int a=w->nodes[off+segment->index].parent,b=w->nodes[off+segment->index+1].parent;
+  double da=w->nodes[a].fixed?0:v[sim->dim*a+d],db=w->nodes[b].fixed?0:v[sim->dim*b+d];
+  value+=(segment->xyzplus[d]-segment->xyzminus[d])*(db-da)/segment->len;
+ }
+ return value;
+}
+
+/* Differentiate the SAME local contour exclusion as filStericTrimBounds.
+   Membership/max branches are frozen for one linearization; full nonlinear
+   trials recompute them. Elastic daughter lengths make these bounds move. */
+void filStericTrimDerivative(segmentptr daughter,segmentptr mother,const double *v,double *dlo,double *dhi) {
+ filamentptr mf=mother->fil,df=daughter->fil;
+ double reach=2*(df->filtype->stericradius+mf->filtype->stericradius),lo=0,hi=1;
+ *dlo=*dhi=0;
+ for(int end=0;end<2;end++) {
+  filjunctionptr joint=df->endjunct[end];double md=0,dd=0,ddd=0,cut,dc=0;int i,node;
+  if(!joint || joint->target!=mf) continue;
+  node=joint->node;
+  if(mother->index<node) for(i=mother->index+1;i<node && md<=reach;i++) md+=mf->segments[i]->len;
+  else for(i=node;i<mother->index && md<=reach;i++) md+=mf->segments[i]->len;
+  if(md>reach) continue;
+  if(!end) for(i=0;i<daughter->index && dd<reach;i++) {dd+=df->segments[i]->len;ddd+=filStericLengthDirection(df->segments[i],v);}
+  else for(i=df->nseg-1;i>daughter->index && dd<reach;i--) {dd+=df->segments[i]->len;ddd+=filStericLengthDirection(df->segments[i],v);}
+  if(dd>=reach) continue;
+  cut=daughter->len>0?fmin(1,(reach-dd)/daughter->len):1;
+  if(cut<1) dc=-(ddd+cut*filStericLengthDirection(daughter,v))/daughter->len;
+  if(end) {if(1-cut<hi) {hi=1-cut;*dhi=-dc;}}
+  else if(cut>lo) {lo=cut;*dlo=dc;}
+ }
 }
 
 double filStericGeometry(segmentptr a,segmentptr b,double *s,double *t,double *normal) {
@@ -591,14 +648,7 @@ void filStericOrdinaryForces(simptr sim,int workers,int freshnoise) {
  struct filamentstericstruct *w=sim->filss->steric;int f,slot;
  if(workers>1) {
   filWorkSchedule(sim,workers);
-  /* All RNG draws remain in precisely the old serial order. Force helpers
-     then read cached thermal noise and write only their own filament arrays. */
-  SMOL_PROFILE_RUN(SP_THERMAL,for(f=0;f<w->nfilament;f++) {
-   filamentptr fil=w->filaments[f].fil;
-   if(!fil->nseg || fil->filtype->dynamics==FDnone) continue;
-   if(freshnoise) fil->filwork->thermtime=-DBL_MAX;
-    filPrepareThermalForces(fil);
-  });
+  SMOL_PROFILE_RUN(SP_THERMAL,filPrepareNetworkThermal(sim,workers,freshnoise));
 #ifdef _OPENMP
 #pragma omp parallel for num_threads(workers) schedule(static,1)
 #endif
@@ -669,7 +719,10 @@ static int filStericMove(simptr sim,int workers) {
 int filStericDynamics(simptr sim) {
  int step,steps=1,ft,workers,er=0;double dt=sim->dt;
  if(filStericValidate(sim)) return 1;
- if(filStericPrepare(sim) || filStericPrepareMovement(sim)) return 1;
+ SMOL_PROFILE_RUN(SP_INDEX_VALIDATE,er=filStericPrepare(sim));
+ if(er) return 1;
+ SMOL_PROFILE_RUN(SP_MOVEMENT_TOPOLOGY,er=filStericPrepareMovement(sim));
+ if(er) return 1;
  workers=filStericWorkers(sim);
  if(filImplicitEnabled(sim) && filImplicitSave(sim,0)) return 1;
  for(ft=0;ft<sim->filss->ntype;ft++) if(sim->filss->filtypes[ft]->stericsubsteps>steps) steps=sim->filss->filtypes[ft]->stericsubsteps;
@@ -687,6 +740,7 @@ int filStericDynamics(simptr sim) {
   if(er) break;
  }
  if(!er && filImplicitEnabled(sim)) er=surfforceclampend(sim,1);
+ if(!er && filImplicitEnabled(sim)) er=filImplicitDetachFinish(sim,0);
  if(er && filImplicitEnabled(sim)) {
   filImplicitSave(sim,1);
   if(sim->srfss && sim->srfss->nforceclamp) simLog(sim,9,"  Force clamp could not satisfy the mechanical solve or travel bounds; panel geometry restored.\n");
@@ -705,4 +759,5 @@ void filStericReport(simptr sim) {
  filImplicitReport(sim);
  filGrowthReport(sim);
  simLog(sim,2,"  %llu movement topology rebuilds, mechanical workers selected %i (requested %i)\n",w->movementrebuilds,w->workersused,sim->filss->workers);
+ if(w->thermalbatches) simLog(sim,2,"  Brownian batches %llu, last thermal workers %i, reusable noise buffer %g MiB\n",w->thermalbatches,w->thermalworkers,w->maxthermal*sizeof(double)/(1024.0*1024.0));
 }

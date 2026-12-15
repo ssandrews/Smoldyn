@@ -13,6 +13,7 @@
 #define NEAR(a,b,t) CHECK(fabs((a)-(b))<(t))
 static int projected=0;
 static int cached=0;
+static int isotropic=0;
 filamenttypeptr filAddFilamentType(simptr sim,const char *name);
 filamenttypeptr filtypeReadString(simptr sim,ParseFilePtr pfp,filamenttypeptr type,const char *word,char *line);
 int filAddSegment(filamentptr fil,const double *x,double length,const double *angle,double thickness,char end);
@@ -28,7 +29,7 @@ static simptr scene(int dim) {
 static filamenttypeptr type(simptr sim) {
  filamenttypeptr t=filAddFilamentType(sim,"actin");CHECK(t);t->klen=-1;t->stdlen=0.01;t->mobility=1;t->dynamics=FDimplicitnetwork;
  t->kypr[0]=t->kypr[1]=t->kypr[2]=0;t->kT=0;t->brownian=0;t->implicittol=1e-11;t->implicititerations=30;t->implicitkrylov=100;
- t->constrainttol=1e-10;t->constraintiterations=30;t->implicitmethod=projected;t->implicitjacobian=cached;return t;
+ t->constrainttol=1e-10;t->constraintiterations=30;t->implicitmethod=projected;t->implicitjacobian=cached;t->implicitpreconditioner=isotropic?2:0;return t;
 }
 static filamentptr chain(filamenttypeptr t,int n) {
  filamentptr fil=filAddFilament(t,NULL);double x[3]={0,0,0},angle[3]={0.1,0,0};int j;CHECK(fil);
@@ -126,7 +127,7 @@ static void dense_oracle(void) {
  puts("PASS forest/cyclic SHAKE versus dense oracle and analytic tangent versus finite differences, 2D/3D nested branches and unequal drag");
 }
 static void analytic_motion(void) {
- int dim,mode,d,j;for(dim=2;dim<=3;dim++) for(mode=0;mode<2;mode++) {
+ int dim,mode,d,j;for(dim=2;dim<=3;dim++) for(mode=0;mode<3;mode++) {
   simptr sim=scene(dim);filamenttypeptr t=type(sim);filamentptr fil=chain(t,1);surfaceptr wall=surfaddsurface(sim,"wall");
   double panel[5]={0,-0.5,-0.5,1,1},mu0=0.2,mu1=1.7,effective=1/(1/mu0+1/mu1),expected;
   if(dim==2) {panel[0]=0;panel[1]=-0.5;panel[2]=1;}
@@ -141,7 +142,7 @@ static void analytic_motion(void) {
 }
 static void growth_and_brownian(void) {
  int dim,i,d,mode;
- for(dim=2;dim<=3;dim++) for(mode=0;mode<2;mode++) {
+ for(dim=2;dim<=3;dim++) for(mode=0;mode<3;mode++) {
   simptr sim=scene(dim);filamenttypeptr t=type(sim);filamentptr fil=chain(t,4),daughter;double angle[3]={1.1,0.1,0.2};
   t->implicitpreconditioner=mode;t->kypr[0]=t->kypr[1]=0.05;t->branchsegments=2;t->branchforceangle=0.02;t->branchforceazimuth=0.03;
   daughter=filAddBranch(sim,fil,2,angle,1,NULL);CHECK(daughter);fil->nodemobility[0]=0;
@@ -150,9 +151,9 @@ static void growth_and_brownian(void) {
   CHECK(!filRemoveSegment(daughter,'b'));CHECK(!filDynamics(sim));lengths(sim,2e-10);
   daughter->endstate[1]=1;CHECK(!filElongate(sim,daughter,0.02));simfree(sim);
  }
- for(dim=2;dim<=3;dim++) {
+ for(dim=2;dim<=3;dim++) for(mode=0;mode<3;mode++) {
   simptr sim=scene(dim);filamenttypeptr t=type(sim);filamentptr fil=chain(t,1);double before[3];
-  t->kT=0.001;t->brownian=1;
+  t->kT=0.001;t->brownian=1;t->implicitpreconditioner=mode;
   NEAR(filRandomLength(t,1,1),0.01,1e-15);
   for(i=0;i<20;i++) {
    for(d=0;d<dim;d++) before[d]=(fil->nodes[0][d]+fil->nodes[1][d])*0.5;
@@ -165,7 +166,7 @@ static void growth_and_brownian(void) {
  puts("PASS constrained bending/branches/growth/removal/capping and projected Brownian center-of-mass increments");
 }
 static void contacts(void) {
- int dim,mode,d,j;for(dim=2;dim<=3;dim++) for(mode=0;mode<2;mode++) {
+ int dim,mode,d,j;for(dim=2;dim<=3;dim++) for(mode=0;mode<3;mode++) {
   simptr sim=scene(dim);filamenttypeptr t=type(sim),fixed=filAddFilamentType(sim,"obstacle");filamentptr fil,obstacle;
   CHECK(fixed);fixed->dynamics=FDnone;fixed->stdlen=0.01;fixed->kT=0;
   t->stericradius=fixed->stericradius=0.0035;t->sterick=fixed->sterick=4000;t->stericskin=fixed->stericskin=0.002;
@@ -250,4 +251,49 @@ static void projected_checks(void) {
  }
  puts("PASS projected timestep convergence, same-noise Newton fallback and parser/model validation");
 }
-int main(int argc,char **argv) {cached=argc>1 && (!strcmp(argv[1],"--cached") || !strcmp(argv[1],"--cached-projected"));projected=argc>1 && (!strcmp(argv[1],"--projected") || !strcmp(argv[1],"--cached-projected"));dense_oracle();analytic_motion();growth_and_brownian();contacts();failure_and_parser();workers();if(projected) projected_checks();puts("All fixed-length constraint checks passed.");return 0;}
+static void azimuth_bounds(void) {
+ double pi=acos(-1),angles[3]={1.344,.1,0};
+ for(int mode=0;mode<3;mode++) {
+  simptr sim=scene(3);filamenttypeptr t=type(sim);
+  filamentptr mother=chain(t,4),daughter;filjunctionptr joint;
+  char setting[64];
+  /* Two distinct mother references exercise first-frame spin and a
+     downstream material roll. The interior trial should be unchanged. */
+  int ref=mode==0?0:2;
+  double phi,phase,initial=mode==2?.2:(mode==0?2.1:-2.1),spin,up[3],nodes[5][3];
+  t->branchsegments=2;t->implicitmethod=0;t->implicitjacobian=1;t->rotmobility=100;
+  strcpy(setting,"1.5707963267948966");CHECK(filtypeReadString(sim,NULL,t,"branch_azimuth_limit",setting));
+  strcpy(setting,"3.2");CHECK(!filtypeReadString(sim,NULL,t,"branch_azimuth_limit",setting));
+  t->klen=10000;CHECK(filStericValidate(sim));t->klen=-1;CHECK(!filStericValidate(sim));
+  daughter=filAddBranch(sim,mother,ref,angles,1,NULL);CHECK(daughter);
+  joint=daughter->endjunct[0];
+  phi=filBranchAzimuth(mother,ref,daughter);CHECK(phi>=0);
+  joint->azim0=fmod(phi+2*pi-initial,2*pi);
+  spin=mother->segments[ref]->ypr[2];memcpy(up,mother->seg0up,sizeof(up));
+  for(int j=0;j<=4;j++) memcpy(nodes[j],mother->nodes[j],sizeof(nodes[j]));
+  CHECK(!filDynamics(sim));lengths(sim,2e-10);
+  CHECK(filBranchDazim(joint,&phase));
+  printf("Azimuth limit mode %d: %.17g -> %.17g\n",mode,initial,phase);fflush(stdout);
+  NEAR(phase,mode==2?initial:copysign(pi/2,initial),2e-9);
+  for(int d=0;d<3;d++) CHECK(mother->nodes[ref+1][d]==daughter->nodes[0][d]);
+  {double normal=0;for(int d=0;d<3;d++) normal+=mother->seg0up[d]*(mother->nodes[1][d]-mother->nodes[0][d]);
+   NEAR(normal,0,1e-12);}
+  if(mode!=2) {
+   if(ref==0) CHECK(memcmp(up,mother->seg0up,sizeof(up)));
+   else CHECK(fabs(spin-mother->segments[ref]->ypr[2])>1e-4);
+  } else {
+   for(int j=0;j<=4;j++) for(int d=0;d<3;d++) NEAR(nodes[j][d],mother->nodes[j][d],1e-13);
+   NEAR(spin,mother->segments[ref]->ypr[2],1e-13);
+  }
+  /* Impose an inward-driving spring at the bound. It must release rather
+     than retaining the constraint as an equality after first activation. */
+  if(mode!=2) {
+   t->branchforceazimuth=.001;t->branchazimuthspring=FASperiodicsoft;
+   sim->time+=sim->dt;CHECK(!filDynamics(sim));lengths(sim,2e-10);
+   CHECK(filBranchDazim(joint,&phase));CHECK(fabs(phase)<pi/2-1e-6);
+  }
+  simfree(sim);
+ }
+ puts("PASS unilateral azimuth limits on both signs, reaction on mother frame, fixed lengths and inward release");
+}
+int main(int argc,char **argv) {isotropic=argc>1 && !strcmp(argv[1],"--isotropic");cached=isotropic || (argc>1 && (!strcmp(argv[1],"--cached") || !strcmp(argv[1],"--cached-projected")));projected=argc>1 && (!strcmp(argv[1],"--projected") || !strcmp(argv[1],"--cached-projected"));dense_oracle();analytic_motion();growth_and_brownian();contacts();failure_and_parser();azimuth_bounds();workers();if(projected) projected_checks();puts("All fixed-length constraint checks passed.");return 0;}

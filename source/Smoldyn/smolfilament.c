@@ -894,6 +894,8 @@ filamenttypeptr filamentTypeAlloc(filamenttypeptr filtype,int maxfil,int maxface
 		filtype->implicitpreconditioner=0;
 		filtype->implicitmethod=0;filtype->projectedtol=1e-5;
 		filtype->implicitjacobian=0;
+		filtype->implicitrecovery=1;filtype->implicitbisections=4;
+		filtype->implicitdetachfraction=0;filtype->implicitdetachlimit=1;
 		filtype->constrainttol=1e-10;     // upstream FILCONSTRAINTTOL convention
 		filtype->constraintiterations=20;
 		filtype->stericgrowth=1;
@@ -912,6 +914,9 @@ filamenttypeptr filamentTypeAlloc(filamenttypeptr filtype,int maxfil,int maxface
 		filtype->branchforceangle=0;								// junction torsional spring off by default
 		filtype->branchazimuth=-1;									// negative = uniform random birth azimuth
 		filtype->branchazimuthfix=0;								// azimuth free by default
+		filtype->branchazimuthspring=FASharmonic;			// preserve the wrapped harmonic law in existing inputs
+		filtype->branchazimuthsoften=0;
+		filtype->branchazimuthlimit=0;
 		filtype->thickdrag=1;												// thicker filaments have more drag by default
 		filtype->branchforceazimuth=0;							// azimuthal spring off by default
 		filtype->branchsrf=NULL;										// no location gate by default
@@ -1068,7 +1073,7 @@ filamentssptr filssAlloc(filamentssptr filss,int maxtype) {
 		filss->junctlist=NULL;
 		filss->nspring=0;
 		filss->boxlists=0;
-		filss->contacton=0; }
+		filss->contacton=0;filss->failurefile[0]='\0'; }
 
 	if(maxtype>=filss->maxtype) {
 		CHECKMEM(newfiltypes=(filamenttypeptr*) calloc(maxtype,sizeof(filamenttypeptr)));
@@ -1301,6 +1306,13 @@ void filtypeOutput(const filamenttypeptr filtype) {
 	simLog(sim,filtype->branchazimuthfix?2:1,"  branch azimuth fixed: %s\n",filtype->branchazimuthfix?"yes":"no");
 	simLog(sim,filtype->thickdrag?1:2,"  thickness affects drag: %s\n",filtype->thickdrag?"yes":"no");
 	simLog(sim,filtype->branchforceazimuth>0?2:1,"  branch azimuth force constant: %g|E\n",filtype->branchforceazimuth);
+	if(filtype->branchforceazimuth>0)
+		simLog(sim,2,"  branch azimuth spring law: %s\n",filtype->branchazimuthspring==FASperiodicsoft?"periodic_soft":
+		       filtype->branchazimuthspring==FASperiodic?"periodic":"harmonic");
+	if(filtype->branchazimuthsoften>0)
+		simLog(sim,2,"  branch azimuth softening angle: %g rad\n",asin(sqrt(filtype->branchazimuthsoften)));
+	if(filtype->branchazimuthlimit>0)
+		simLog(sim,2,"  branch azimuth hard limit: +/- %g rad from birth\n",filtype->branchazimuthlimit);
 	if(filtype->branchforceazimuth>0 && filtype->kT>0)
 		simLog(sim,2,"  branch azimuth equilibrium spread: %g rad, for thickness 1\n",sqrt(filtype->kT/filtype->branchforceazimuth));
 	if(filtype->branchsrf)
@@ -1371,6 +1383,10 @@ void filtypeOutput(const filamenttypeptr filtype) {
 
     simLog(sim,2,"  mechanical Brownian motion: %s\n",filtype->brownian?"on":"off");
     if(filtype->dynamics==FDimplicitnetwork) simLog(sim,2,"  coupled solver: tolerance %g, Newton %d, Krylov %d, mechanical substeps %d\n",filtype->implicittol,filtype->implicititerations,filtype->implicitkrylov,filtype->stericsubsteps);
+    if(filtype->dynamics==FDimplicitnetwork) {
+      simLog(sim,2,"  nonlinear recovery: %s; maximum Brownian-bridge depth %d\n",filtype->implicitrecovery?"on":"off",filtype->implicitrecovery?filtype->implicitbisections:0);
+      if(filtype->implicitdetachfraction>0) simLog(sim,2,"  last-resort junction detachment: residual share >= %g, limit %i per outer step (changes network topology)\n",filtype->implicitdetachfraction,filtype->implicitdetachlimit);
+    }
     if(filtype->elongoverlap) simLog(sim,2,"  overlap elongation: prescribed growth into walls/capsules; forces resolve penetration\n");
     if(filtype->elongmodel) simLog(sim,2,"  mechanochemical growth: step %g, energy %g\n",filtype->elongstep,filtype->elongenergy);
 	return; }
@@ -2277,13 +2293,33 @@ filamenttypeptr filtypeReadString(simptr sim,ParseFilePtr pfp,filamenttypeptr fi
 		CHECKS(!strnword(line2,2),"unexpected text following projected_tolerance");
 		filtype->projectedtol=f1;filSetCondition(filtype->filss,SCparams,0); }
 
+	else if(!strcmp(word,"implicit_junction_detach_fraction")) {
+		CHECKS(filtype,"implicit_junction_detach_fraction requires a filament type");
+		itct=strmathsscanf(line2,"%mlg",varnames,varvalues,nvar,&f1);
+		CHECKS(itct==1 && !strnword(line2,2),"implicit_junction_detach_fraction requires one number");
+		CHECKS(isfinite(f1) && (f1==0 || (f1>0.5 && f1<=1)),"implicit_junction_detach_fraction requires 0 (off), or >0.5 through 1");
+		filtype->implicitdetachfraction=f1;filSetCondition(filtype->filss,SCparams,0); }
+	else if(!strcmp(word,"implicit_junction_detach_limit")) {
+		CHECKS(filtype,"implicit_junction_detach_limit requires a filament type");
+		itct=strmathsscanf(line2,"%mi",varnames,varvalues,nvar,&i1);
+		CHECKS(itct==1 && !strnword(line2,2),"implicit_junction_detach_limit requires one integer");
+		CHECKS(i1>=1 && i1<=16,"implicit_junction_detach_limit requires 1 through 16");
+		filtype->implicitdetachlimit=i1;filSetCondition(filtype->filss,SCparams,0); }
+	else if(!strcmp(word,"implicit_recovery") || !strcmp(word,"implicit_max_bisections")) {
+		CHECKS(filtype,"implicit recovery setting requires a filament type");
+		itct=strmathsscanf(line2,"%mi",varnames,varvalues,nvar,&i1);
+		CHECKS(itct==1 && !strnword(line2,2),"implicit recovery setting requires one integer");
+		if(!strcmp(word,"implicit_recovery")) {
+			CHECKS(i1==0 || i1==1,"implicit_recovery requires 0 or 1");filtype->implicitrecovery=i1; }
+		else {CHECKS(i1>=0 && i1<=8,"implicit_max_bisections requires 0 through 8");filtype->implicitbisections=i1;}
+		filSetCondition(filtype->filss,SCparams,0); }
 	else if(!strcmp(word,"implicit_preconditioner")) {
 		CHECKS(filtype,"implicit_preconditioner requires a filament type");
-		CHECKS(line2,"implicit_preconditioner requires diagonal or banded");
+		CHECKS(line2,"implicit_preconditioner requires diagonal, banded or banded_isotropic");
 		itct=sscanf(line2,"%255s",nm);
-		CHECKS(itct==1 && (!strcmp(nm,"diagonal") || !strcmp(nm,"banded")),"implicit_preconditioner requires diagonal or banded");
+		CHECKS(itct==1 && (!strcmp(nm,"diagonal") || !strcmp(nm,"banded") || !strcmp(nm,"banded_isotropic")),"implicit_preconditioner requires diagonal, banded or banded_isotropic");
 		CHECKS(!strnword(line2,2),"unexpected text following implicit_preconditioner");
-		filtype->implicitpreconditioner=!strcmp(nm,"banded");
+		filtype->implicitpreconditioner=!strcmp(nm,"banded_isotropic")?2:!strcmp(nm,"banded");
 		filSetCondition(filtype->filss,SCparams,0); }
 
 	else if(!strcmp(word,"constraint_tolerance")) {
@@ -2502,6 +2538,36 @@ filamenttypeptr filtypeReadString(simptr sim,ParseFilePtr pfp,filamenttypeptr fi
 		CHECKS(f1>=0,"branch_force_azimuth value needs to be >=0");
 		filtypeSetParam(filtype,"branchforceazimuth",0,f1);
 		CHECKS(!strnword(line2,2),"unexpected text following branch_force_azimuth"); }
+
+	else if(!strcmp(word,"branch_azimuth_spring")) {
+		CHECKS(filtype,"need to enter filament type name before branch_azimuth_spring");
+		CHECKS(line2,"branch_azimuth_spring format: harmonic, periodic or periodic_soft");
+		itct=sscanf(line2,"%255s",nm1);
+		CHECKS(itct==1 && (!strcmp(nm1,"harmonic") || !strcmp(nm1,"periodic") || !strcmp(nm1,"periodic_soft")),
+		       "branch_azimuth_spring: harmonic, periodic or periodic_soft");
+		CHECKS(!strnword(line2,2),"unexpected text following branch_azimuth_spring");
+		filtype->branchazimuthspring=!strcmp(nm1,"periodic_soft")?FASperiodicsoft:
+			!strcmp(nm1,"periodic")?FASperiodic:FASharmonic; }
+
+	else if(!strcmp(word,"branch_azimuth_soften_angle")) {
+		CHECKS(filtype,"need to enter filament type name before branch_azimuth_soften_angle");
+		CHECKS(line2,"branch_azimuth_soften_angle format: angle in radians or 0");
+		itct=strmathsscanf(line2,"%mlg|",varnames,varvalues,nvar,&f1);
+		CHECKM(itct==1,"branch_azimuth_soften_angle format: angle in radians or 0");
+		CHECKS(f1==0 || (f1>=asin(0.1) && f1<=PI/2),
+		       "branch_azimuth_soften_angle requires 0 or an angle from asin(0.1) to pi/2");
+		CHECKS(!strnword(line2,2),"unexpected text following branch_azimuth_soften_angle");
+		f1=sin(f1);
+		filtype->branchazimuthsoften=f1*f1; }
+
+	else if(!strcmp(word,"branch_azimuth_limit")) {
+		CHECKS(filtype,"need to enter filament type name before branch_azimuth_limit");
+		CHECKS(line2,"branch_azimuth_limit format: angle in radians or 0");
+		itct=strmathsscanf(line2,"%mlg|",varnames,varvalues,nvar,&f1);
+		CHECKM(itct==1,"branch_azimuth_limit format: angle in radians or 0");
+		CHECKS(isfinite(f1) && f1>=0 && f1<PI && !strnword(line2,2),
+		       "branch_azimuth_limit requires an angle in [0,pi) radians; 0 disables it");
+		filtype->branchazimuthlimit=f1; }
 
 	else if(!strcmp(word,"branch_surface")) {			// branch_surface: location gate, surface name + capture distance
 		CHECKS(filtype,"need to enter filament type name before branch_surface");
@@ -5917,7 +5983,9 @@ void filAddStretchForceMat(filamentptr fil) {
 // so this is sqrt(2*kT/(rotmobility*m'*dt)) for node factor average m', and twist samples
 // the same ensemble. These are drawn after
 // the node forces.
-void filDrawThermalForces(filamentptr fil) {
+/* With supplied standard normals, this writes only the filament's private
+   thermal cache and is worker-safe. NULL retains the native scalar RNG path. */
+void filSetThermalForces(filamentptr fil,const double *noise) {
 	double kT,dt,mobility,famp,nodemob,frms;
 	filamenttypeptr filtype;
 	filamentworkptr filwork;
@@ -5943,22 +6011,24 @@ void filDrawThermalForces(filamentptr fil) {
 			for(node=0;node<=fil->nseg;node++) {
 				nodemob=filNodeMobility(fil,node);
 				frms=(famp>0 && nodemob>0)?sqrt(famp/nodemob):0;
-				filwork->thermforce[node][0]=frms*gaussrandD();
-				filwork->thermforce[node][1]=frms*gaussrandD(); }
+				filwork->thermforce[node][0]=frms*(noise?*noise++:gaussrandD());
+				filwork->thermforce[node][1]=frms*(noise?*noise++:gaussrandD()); }
 		else
 			for(node=0;node<=fil->nseg;node++) {
 				nodemob=filNodeMobility(fil,node);
 				frms=(famp>0 && nodemob>0)?sqrt(famp/nodemob):0;
-				filwork->thermforce[node][0]=frms*gaussrandD();
-				filwork->thermforce[node][1]=frms*gaussrandD();
-				filwork->thermforce[node][2]=frms*gaussrandD(); }
+				filwork->thermforce[node][0]=frms*(noise?*noise++:gaussrandD());
+				filwork->thermforce[node][1]=frms*(noise?*noise++:gaussrandD());
+				filwork->thermforce[node][2]=frms*(noise?*noise++:gaussrandD()); }
 		if(dim==3)
 			for(seg=0;seg<fil->nseg;seg++) {
 				nodemob=filSegRollMobility(fil,seg);		// segment roll mobility factor, relative to mobility, so rms torque is sqrt(2*kT/(rotmobility*m*dt))
 				frms=(famp>0 && nodemob>0)?sqrt(famp/nodemob):0;
-				filwork->thermtorque[seg]=frms*gaussrandD(); }
+				filwork->thermtorque[seg]=frms*(noise?*noise++:gaussrandD()); }
 		filwork->thermtime=sim->time; }
 	return; }
+
+void filDrawThermalForces(filamentptr fil) {filSetThermalForces(fil,NULL);}
 
 
 /* filAddThermalForces */
@@ -6344,7 +6414,9 @@ void filSubtreeSpringForce(filamentptr fil,int dim,double *sum) {
 // dynamics and the junction angle equilibrates at Boltzmann -- a one-way version was
 // measured to overheat the angle by (1 + mobility ratio) when the mother is free.
 // Azimuthal spring (branch_force_azimuth): restores the attached filament's azimuth
-// about the target's axis toward its recorded value with energy 0.5*kaz*(phi-phi0)^2,
+// about the target's axis toward its recorded value. The harmonic law uses the
+// wrapped angle error; the periodic law uses its sine, avoiding a jump at +/-PI.
+// The periodic_soft law also flattens the torque slope at a half turn.
 // applied as a couple on the attached filament's junction nodes only (one-way: a clean
 // mother-side gradient would require differentiating the material frame, and the
 // bounded spring torque cannot pump energy the way the rigid azimuth pin can).
@@ -6361,7 +6433,7 @@ void filSubtreeSpringForce(filamentptr fil,int dim,double *sum) {
 // integrators that differentiate forces numerically see everything within a filament
 // automatically. Draws no random numbers.
 void filAddJunctionForces(filamentptr fil,int nodemin,int nodemax) {
-	double **forces,kappa,kaz,theta0,kj,tm[3],td[3],lenm,lend,costh,sinth,sinbound,fscale,fvect[3],dphi,cross[3],sum[3];
+	double **forces,kappa,kaz,theta0,kj,tm[3],td[3],lenm,lend,costh,sinth,sinbound,fscale,fvect[3],dphi,cross[3],sum[3],weight;
 	filamentptr other;
 	filjunctionptr junct;
 	int j,d,dim,e,jnear,jfar,ma,mb,node;
@@ -6393,7 +6465,10 @@ void filAddJunctionForces(filamentptr fil,int nodemin,int nodemax) {
 				cross[1]=tm[2]*td[0]-tm[0]*td[2];
 				cross[2]=tm[0]*td[1]-tm[1]*td[0];
 				sinbound=(sinth>FILJUNCTSINBOUND)?sinth:FILJUNCTSINBOUND;	// |cross| = sinth, so |F| = kaz*|dphi|/(lend*sinbound): the true azimuthal gradient diverges as 1/sinth near-parallel geometry, where azimuth stops being meaningful; bounding it keeps a wandering junction from blowing up the integrator
-				fscale=-kaz*dphi/(lend*(fil->filtype->dynamics==FDimplicitnetwork?sinbound*sinbound:sinth*sinbound));
+				dphi=filJunctionAzimuthPhase(fil->filtype->branchazimuthspring,dphi,NULL);
+				if(filJunctionAzimuthWeight(fil->filtype->branchazimuthsoften,sinth,&weight,NULL))
+					fscale=-kaz*dphi*weight/lend;
+				else fscale=-kaz*dphi/(lend*(fil->filtype->dynamics==FDimplicitnetwork?sinbound*sinbound:sinth*sinbound));
 				for(d=0;d<3;d++) {
 					fvect[d]=fscale*cross[d];
 					if(jfar>=nodemin && jfar<=nodemax) forces[jfar][d]+=fvect[d];
@@ -7722,10 +7797,12 @@ void filDynamicsEnds(simptr sim,filamenttypeptr filtype) {
 			for(i=0;i<treadnum;i++)
 				filTreadmill(sim,fil,filtype->treadrate>0?'p':'m'); }}
 
-	filBranchDynamics(sim,filtype);									// Arp2/3-style branch nucleation
-	if(filSurfBranchOn(filtype)) filSurfBranchDynamics(sim,filtype);	// branching near surfaces
-	filEndTransitions(sim,filtype);									// before length changes: an end capped now doesn't also grow now
-	filEndDynamics(sim,filtype);										// before the integrator: a new segment relaxes this step
+	SMOL_PROFILE_RUN(SP_BRANCH,{
+		filBranchDynamics(sim,filtype);								// Arp2/3-style branch nucleation
+		if(filSurfBranchOn(filtype)) filSurfBranchDynamics(sim,filtype);	// branching near surfaces
+	});
+	SMOL_PROFILE_RUN(SP_CAP,filEndTransitions(sim,filtype));			// before length changes: an end capped now doesn't also grow now
+	SMOL_PROFILE_RUN(SP_ELONGATE,filEndDynamics(sim,filtype));		// before the integrator: a new segment relaxes this step
 	return; }
 
 
@@ -7784,9 +7861,13 @@ int filDynamics(simptr sim) {
     if(sim->srfss && sim->srfss->nforceclamp && !filImplicitEnabled(sim)) {simLog(sim,9,"ERROR: force_clamp requires implicit_network filament dynamics\n");return 1;}
 
 	if(filStericEnabled(sim) || filImplicitEnabled(sim)) {
-        if(filStericValidate(sim) || filStericChemistry(sim,1)) return 1;
+        int er;
+        SMOL_PROFILE_RUN(SP_CHEM_PREPARE,er=filStericValidate(sim) || filStericChemistry(sim,1));
+        if(er) return 1;
         for(ft=0;ft<filss->ntype;ft++) filDynamicsEnds(sim,filss->filtypes[ft]);
-        if(filStericChemistry(sim,0) || filStericDynamics(sim)) return 1;
+        if(filStericChemistry(sim,0)) return 1;
+        SMOL_PROFILE_RUN(SP_MECHANICS,er=filStericDynamics(sim));
+        if(er) return 1;
         goto network_moved;
     }
 
