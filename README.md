@@ -68,3 +68,13 @@ contributions to Smoldyn, please contact the main author to discuss
 potential additions. Steve can be reached at steven.s.andrews@gmail.com.
 
 For this exploratory branch's optional filament extensions and current upstream compatibility, see [the integration report](UPSTREAM_INTEGRATION_2026-11-10.md).
+
+### Exploratory filament handoff
+
+Start with [branch versus current upstream](BRANCH_VS_UPSTREAM.md) for the
+capability inventory, exact comparison commits and upstream overlaps. The
+[review guide](PR_REVIEW_GUIDE.md) explains code ownership, timestep flow,
+validation and model limitations. [PR_DESCRIPTION.md](PR_DESCRIPTION.md) is a
+draft body for review inside the MatsulabUW fork. These documents distinguish
+the exploratory engine changes from separately archived experiment data and
+standalone restart tools.
