@@ -8,6 +8,11 @@ of the Gnu Lesser General Public License (LGPL). */
 #include "random2.h"
 #include "math2.h"
 
+static int gaussianDSet=0,gaussianFSet=0;
+static double gaussianDSaved;
+static float gaussianFSaved;
+void randomResetGaussians(void) {gaussianDSet=gaussianFSet=0;}
+
 
 double unirandsumCCD(int n,double m,double s) {
 	double x=0;
@@ -160,43 +165,63 @@ float binomialrandF(float p,int n) {
 
 
 double gaussrandD() {
-	static int iset=0;
-	static double gset;
 	double fac,r,v1,v2;
 
-	if(!iset) {
+	if(!gaussianDSet) {
 		do {
 			v1=2.0*randCOD()-1.0;
 			v2=2.0*randCOD()-1.0;
 			r=v1*v1+v2*v2; }
 			while(r>=1||r==0);
 		fac=sqrt(-2.0*log(r)/r);
-		gset=v1*fac;
-		iset=1;
+		gaussianDSaved=v1*fac;
+		gaussianDSet=1;
 		return v2*fac; }
 	else {
-		iset=0;
-		return gset; }}
+		gaussianDSet=0;
+		return gaussianDSaved; }}
+
+int gaussrandDPrepare(double *values,int count) {
+	int i=0,first;
+	if(count<=0) return 0;
+	if(gaussianDSet) {values[i++]=gaussianDSaved;gaussianDSet=0;}
+	first=i;
+	for(;i+1<count;i+=2) {
+		double v1,v2,r;
+		do {v1=2.0*randCOD()-1.0;v2=2.0*randCOD()-1.0;r=v1*v1+v2*v2;} while(r>=1||r==0);
+		values[i]=v2;values[i+1]=v1;
+	}
+	/* The final unpaired draw must leave the scalar Gaussian cache identical. */
+	if(i<count) values[i]=gaussrandD();
+	return first;
+}
+
+void gaussrandDTransform(double *values,int first,int stop) {
+	int i;
+	for(i=first;i+1<stop;i+=2) {
+		double v1=values[i+1],v2=values[i],r=v1*v1+v2*v2;
+		double fac=sqrt(-2.0*log(r)/r);
+		values[i]=v2*fac;values[i+1]=v1*fac;
+	}
+}
 
 
 float gaussrandF() {
-	static int iset=0;
-	static float gset;
 	float fac,r,v1,v2;
 
-	if(!iset) {
+	if(!gaussianFSet) {
 		do {
 			v1=2.0*randCOF()-1.0;
 			v2=2.0*randCOF()-1.0;
 			r=v1*v1+v2*v2; }
 			while(r>=1||r==0);
 		fac=sqrt(-2.0*log(r)/r);
-		gset=v1*fac;
-		iset=1;
+		gaussianFSaved=v1*fac;
+		gaussianFSet=1;
 		return v2*fac; }
 	else {
-		iset=0;
-		return gset; }}
+		gaussianFSet=0;
+		return gaussianFSaved; }}
 
 
 double gaussrandtruncOCD(double mean,double stddev,double low, double high) {

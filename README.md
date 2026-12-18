@@ -49,6 +49,13 @@ using Smoldyn with SED-ML and COMBINE archives is available
 Information about the simulation algorithms employed by Smoldyn
 is available at [BioSimulators](https://biosimulators.org/simulators/smoldyn).
 
+### Filament excluded volume
+
+This branch supports optional capsule contact forces for filament segments.
+See [configuration and implementation details](FILAMENT_STERICS.md) and
+[numerical checks and timing measurements](FILAMENT_STERICS_VALIDATION.md).
+An example is in `examples/S13_filaments/sterics/capsule_contact.txt`.
+
 ## Smoldyn source code
 This is the official source code repository for Smoldyn. (Formerly this
 repository was called `Smoldyn-official`.) This repository is run by 
@@ -59,3 +66,15 @@ enable developers to collaborate on the code for Smoldyn.
 New contributions to the code are welcome. To maximize the impact of
 contributions to Smoldyn, please contact the main author to discuss
 potential additions. Steve can be reached at steven.s.andrews@gmail.com.
+
+For this exploratory branch's optional filament extensions and current upstream compatibility, see [the integration report](UPSTREAM_INTEGRATION_2026-11-10.md).
+
+### Exploratory filament handoff
+
+Start with [branch versus current upstream](BRANCH_VS_UPSTREAM.md) for the
+capability inventory, exact comparison commits and upstream overlaps. The
+[review guide](PR_REVIEW_GUIDE.md) explains code ownership, timestep flow,
+validation and model limitations. [PR_DESCRIPTION.md](PR_DESCRIPTION.md) is a
+draft body for review inside the MatsulabUW fork. These documents distinguish
+the exploratory engine changes from separately archived experiment data and
+standalone restart tools.
