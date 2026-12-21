@@ -572,6 +572,7 @@ void debugcode(simptr sim,const char *prefix);
 int simdocommands(simptr sim);
 int simulatetimestep(simptr sim);
 void endsimulate(simptr sim,int er);
+void simshowprogress(simptr sim);
 int smolsimulate(simptr sim);
 
 /********************************* Hybrid **********************************/

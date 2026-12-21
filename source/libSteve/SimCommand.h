@@ -62,6 +62,7 @@ typedef struct cmdsuperstruct {
 	FILE **fptr;					// file pointers [fid]
 	int precision;				// precision for output commands
 	char outformat;				// output format, 's' or 'c'
+	int stdoutused;				// 1 if a command has written to stdout
 	int maxdata;					// number of data lists allocated
 	int ndata;						// number of data lists used
 	char **dname;					// data list names [did]

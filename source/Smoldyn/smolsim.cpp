@@ -20,6 +20,13 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#ifdef _WIN32
+	#include <io.h>
+	#define isatty _isatty
+	#define fileno _fileno
+#else
+	#include <unistd.h>
+#endif
 
 #include "List.h"
 #include "math2.h"
@@ -2768,19 +2775,62 @@ void endsimulate(simptr sim,int er) {
   return; }
 
 
+/* simshowprogress */
+// Draws a progress bar for simulation sim on stderr, overwriting the line, for the
+// fraction of the time from tmin to tmax that has been simulated. The time field has a
+// fixed width so that a shorter number doesn't leave old characters behind.
+void simshowprogress(simptr sim) {
+	const int barwidth=40;
+	char bar[barwidth+1];
+	double fraction;
+	int fill,i;
+
+	fraction=(sim->tmax>sim->tmin)?(sim->time-sim->tmin)/(sim->tmax-sim->tmin):1;
+	if(fraction<0) fraction=0;
+	else if(fraction>1) fraction=1;
+	fill=(int)(fraction*barwidth);
+	for(i=0;i<barwidth;i++)
+		bar[i]=(i<fill)?'=':((i==fill && fraction<1)?'>':' ');
+	bar[barwidth]='\0';
+	fprintf(stderr,"\r [%s] %3i%%  time %-10g of %g",bar,(int)(100*fraction),(sim->time<sim->tmax)?sim->time:sim->tmax,sim->tmax);
+	fflush(stderr);
+	return; }
+
+
 /* smolsimulate */
+// Runs simulation sim without graphics, from its current time until it ends. A
+// simulation that starts from the beginning, and whose output is shown on a terminal,
+// shows a progress bar on stderr, which is updated about 100 times during the run. The
+// bar isn't shown for quiet or silent simulations, for library callers that collect the
+// log with a function, or once any command has written to stdout, so that it doesn't
+// mix with command output.
 int smolsimulate(simptr sim) {
-	int er;
+	int er,progress;
+	double nextprogress,dtprogress;
 
 	er=0;
+	progress=0;
+	nextprogress=dtprogress=0;
 	sim->clockstt=time(NULL);
 	if(!sim->cmds || sim->cmds->iter==0) {		// start of the simulation
 		simLog(sim,2,"Simulating\n");
-		er=simdocommands(sim); }
+		er=simdocommands(sim);
+		progress=!strchr(sim->flags,'q') && !strchr(sim->flags,'s') && !sim->logfn && isatty(fileno(stderr)) && sim->tmax>sim->tmin;
+		dtprogress=(sim->tmax-sim->tmin)/100;
+		nextprogress=sim->time+dtprogress; }
 	else																			// continuing, as with smolRunTimeStep or smolRunSimUntil; the commands
 		er=molsort(sim,0)?6:0;									// for this time already ran at the end of the previous time step
 	if(!er)
-		while((er=simulatetimestep(sim))==0);
+		while((er=simulatetimestep(sim))==0) {
+			if(progress && sim->time>=nextprogress) {
+				if(sim->cmds && sim->cmds->stdoutused) progress=0;
+				else {
+					simshowprogress(sim);
+					progress=2;															// 2 means that the bar is showing
+					nextprogress=sim->time+dtprogress; }}}
+	if(progress==2) {
+		simshowprogress(sim);
+		fprintf(stderr,"\n"); }
 	if(er!=10) {
 		scmdpop(sim->cmds,sim->tmax);
 		scmdexecute(sim->cmds,sim->time,sim->dt,-1,1);

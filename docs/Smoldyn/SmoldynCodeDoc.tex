@@ -6382,9 +6382,13 @@ Error code&Meaning\\
 \hfill \\
 \ttt{endsimulate} takes care of things that should happen when the simulation is complete. This includes executing any commands that are supposed to happen after the simulation, displaying numbers of simulation events that occurred, and calculating the execution time. \ttt{er} is a code to tell why the simulation is ending, which has the same values as those returned by \ttt{simulatetimestep}. If graphics are used, this routine just returns to where it was called from (which is \ttt{TimerFunction}); otherwise, it frees the simulation structure and then returns (to \ttt{smolsimulate} and then \ttt{main}).
 
+\item[\ttt{void simshowprogress(simptr sim)}]
+\hfill \\
+Draws a progress bar on stderr for the fraction of the time from \ttt{tmin} to \ttt{tmax} that has been simulated, starting with a carriage return so that each call overwrites the previous bar. The time field has a fixed width so that a shorter number doesn't leave old characters behind. This writes to stderr directly, rather than with \ttt{simLog}, so that the bar never goes into log files.
+
 \item[\ttt{int smolsimulate(simptr sim)}]
 \hfill \\
-\ttt{smolsimulate} runs the simulation without graphics. It does essentially nothing other than running \ttt{simulatetimestep} until the simulation terminates or stops due to reaching the break time.
+\ttt{smolsimulate} runs the simulation without graphics. It does essentially nothing other than running \ttt{simulatetimestep} until the simulation terminates or stops due to reaching the break time. A simulation that starts from the beginning shows a progress bar with \ttt{simshowprogress}, updated about 100 times during the run, if stderr is a terminal, the simulation isn't quiet or silent (\ttt{q} or \ttt{s} flags), and the log isn't sent to a function (\ttt{sim->logfn}). The bar is stopped once any command writes to stdout, which \ttt{scmdfprintf} records in the command superstructure's \ttt{stdoutused} element, so that the bar doesn't mix with command output. Continuing simulations, as with \ttt{smolRunTimeStep} or \ttt{smolRunSimUntil}, don't show the bar.
 
 \end{description}
 

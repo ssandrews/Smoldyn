@@ -165,6 +165,7 @@ cmdssptr scmdssalloc(enum CMDcode (*cmdfn)(void*,cmdptr,char*),void *simvd,const
 	cmds->fptr=NULL;
 	cmds->precision=-1;
 	cmds->outformat='s';
+	cmds->stdoutused=0;
 
 	cmds->maxdata=0;
 	cmds->ndata=0;
@@ -1010,6 +1011,7 @@ int scmdfprintf(cmdssptr cmds,FILE *fptr,const char *format,...) {
 	vsnprintf(message,STRCHARLONG,newformat,arguments);
 	va_end(arguments);
 	code=fprintf(fptr,"%s",message);
+	if(fptr==stdout) cmds->stdoutused=1;
 	return code; }
 
 

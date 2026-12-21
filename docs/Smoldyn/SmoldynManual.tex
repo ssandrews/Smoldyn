@@ -462,6 +462,8 @@ Word & Letter & Result\\
 \ttt{--logfile} \textit{file} & & set output logging file for diagnostics and warnings
 \end{longtable}
 
+When a simulation runs without graphics in a terminal window, Smoldyn shows a progress bar that reports the fraction of the simulation that is done. The bar is written to the standard error stream, so it isn't saved when output is redirected to a file. It isn't shown with the quiet or silent flags, and it disappears once a runtime command writes to the terminal, so that it doesn't mix with command output.
+
 % Section: configuration file syntax
 \section{Configuration file syntax}
 

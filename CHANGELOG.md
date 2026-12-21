@@ -1,5 +1,11 @@
 ## Changelog
 
+### Unreleased
+
+- Text-only simulations in a terminal show a progress bar (from Junjie's filament branch).
+- Rebuilding filament box lists is faster when there are many boxes (from Junjie's filament branch).
+- Reseeding the random number generator now gives reproducible Gaussian random numbers (from Junjie's filament branch).
+
 ### 2.76 (10/21/26)
 
 - More work on filaments. Dynamics work, and some branching.
