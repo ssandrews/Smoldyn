@@ -22,10 +22,10 @@
 #include <ctime>
 #ifdef _WIN32
 	#include <io.h>
-	#define isatty _isatty
-	#define fileno _fileno
+	#define SMOLISATTY(fptr) _isatty(_fileno(fptr))	// 1 if the stream is a terminal
 #else
 	#include <unistd.h>
+	#define SMOLISATTY(fptr) isatty(fileno(fptr))
 #endif
 
 #include "List.h"
@@ -2815,7 +2815,7 @@ int smolsimulate(simptr sim) {
 	if(!sim->cmds || sim->cmds->iter==0) {		// start of the simulation
 		simLog(sim,2,"Simulating\n");
 		er=simdocommands(sim);
-		progress=!strchr(sim->flags,'q') && !strchr(sim->flags,'s') && !sim->logfn && isatty(fileno(stderr)) && sim->tmax>sim->tmin;
+		progress=!strchr(sim->flags,'q') && !strchr(sim->flags,'s') && !sim->logfn && SMOLISATTY(stderr) && sim->tmax>sim->tmin;
 		dtprogress=(sim->tmax-sim->tmin)/100;
 		nextprogress=sim->time+dtprogress; }
 	else																			// continuing, as with smolRunTimeStep or smolRunSimUntil; the commands

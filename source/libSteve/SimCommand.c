@@ -1011,7 +1011,7 @@ int scmdfprintf(cmdssptr cmds,FILE *fptr,const char *format,...) {
 	vsnprintf(message,STRCHARLONG,newformat,arguments);
 	va_end(arguments);
 	code=fprintf(fptr,"%s",message);
-	if(fptr==stdout) cmds->stdoutused=1;
+	if(cmds && fptr==stdout) cmds->stdoutused=1;
 	return code; }
 
 
