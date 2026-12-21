@@ -20,8 +20,8 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
-#ifdef _WIN32
-	#include <io.h>
+#ifdef _MSC_VER
+	#include <corecrt_io.h>			// not <io.h>, which finds NextSubVolume/Io.h on case-insensitive file systems
 	#define SMOLISATTY(fptr) _isatty(_fileno(fptr))	// 1 if the stream is a terminal
 #else
 	#include <unistd.h>
