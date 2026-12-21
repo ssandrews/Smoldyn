@@ -8,6 +8,21 @@ of the Gnu Lesser General Public License (LGPL). */
 #include "random2.h"
 #include "math2.h"
 
+static int gaussDset=0;			// 1 if gaussDsaved holds the second value of a Box-Muller pair
+static double gaussDsaved;
+static int gaussFset=0;			// same, for gaussrandF
+static float gaussFsaved;
+
+
+/* gaussrandReset */
+// Discards the saved second values of the Box-Muller pairs that gaussrandD and
+// gaussrandF return, so that the Gaussian sequence after a reseed depends only on the
+// seed.  randomize calls this.
+void gaussrandReset(void) {
+	gaussDset=0;
+	gaussFset=0;
+	return; }
+
 
 double unirandsumCCD(int n,double m,double s) {
 	double x=0;
@@ -160,43 +175,39 @@ float binomialrandF(float p,int n) {
 
 
 double gaussrandD() {
-	static int iset=0;
-	static double gset;
 	double fac,r,v1,v2;
 
-	if(!iset) {
+	if(!gaussDset) {
 		do {
 			v1=2.0*randCOD()-1.0;
 			v2=2.0*randCOD()-1.0;
 			r=v1*v1+v2*v2; }
 			while(r>=1||r==0);
 		fac=sqrt(-2.0*log(r)/r);
-		gset=v1*fac;
-		iset=1;
+		gaussDsaved=v1*fac;
+		gaussDset=1;
 		return v2*fac; }
 	else {
-		iset=0;
-		return gset; }}
+		gaussDset=0;
+		return gaussDsaved; }}
 
 
 float gaussrandF() {
-	static int iset=0;
-	static float gset;
 	float fac,r,v1,v2;
 
-	if(!iset) {
+	if(!gaussFset) {
 		do {
 			v1=2.0*randCOF()-1.0;
 			v2=2.0*randCOF()-1.0;
 			r=v1*v1+v2*v2; }
 			while(r>=1||r==0);
 		fac=sqrt(-2.0*log(r)/r);
-		gset=v1*fac;
-		iset=1;
+		gaussFsaved=v1*fac;
+		gaussFset=1;
 		return v2*fac; }
 	else {
-		iset=0;
-		return gset; }}
+		gaussFset=0;
+		return gaussFsaved; }}
 
 
 double gaussrandtruncOCD(double mean,double stddev,double low, double high) {
