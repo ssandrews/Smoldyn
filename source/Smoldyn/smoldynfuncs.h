@@ -309,8 +309,9 @@ boxptr pos2box(simptr sim,const double *pos);
 void boxrandpos(simptr sim,double *pos,boxptr bptr);
 int boxaddmol(moleculeptr mptr,int ll);
 void boxremovemol(moleculeptr mptr,int ll);
-int boxaddfilseg(boxptr bptr,segmentptr segment);
-int boxaddfilend(boxptr bptr,filamentptr fil,char endchar);
+int boxaddfilseg(boxssptr boxs,boxptr bptr,segmentptr segment);
+int boxaddfilend(boxssptr boxs,boxptr bptr,filamentptr fil,char endchar);
+void boxclearfils(boxssptr boxs);
 boxptr boxscansphere(simptr sim,const double *pos,double radius,boxptr bptr,int *wrap);
 int boxdebug(simptr sim);
 

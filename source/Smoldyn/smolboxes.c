@@ -33,6 +33,7 @@ int expandbox(boxptr bptr,int n,int ll);
 int expandboxpanels(boxptr bptr,int n);
 int expandboxfilsegs(boxptr bptr);
 int expandboxfilends(boxptr bptr);
+int expandfilbox(boxssptr boxs);
 void boxfree(boxptr bptr,int nlist);
 boxptr *boxesalloc(int nbox,int dim,int nlist);
 void boxesfree(boxptr *blist,int nbox,int nlist);
@@ -178,10 +179,16 @@ void boxremovemol(moleculeptr mptr,int ll) {
 
 
 /* boxaddfilseg */
-// Adds filament segment segment to the segment list of box bptr, expanding the list if
-// needed. This doesn't check whether the segment is already listed. Returns 0 for
-// success or 1 for out of memory.
-int boxaddfilseg(boxptr bptr,segmentptr segment) {
+// Adds filament segment segment to the segment list of box bptr, which is one of the
+// boxes of boxs, expanding the list if needed. If the box's filament lists were empty,
+// this also adds the box to the boxs list of boxes with filaments (filbox). This
+// doesn't check whether the segment is already listed. Returns 0 for success or 1 for
+// out of memory.
+int boxaddfilseg(boxssptr boxs,boxptr bptr,segmentptr segment) {
+	if(!bptr->nfilseg && !bptr->nfilend) {
+		if(boxs->nfilbox==boxs->maxfilbox)
+			if(expandfilbox(boxs)) return 1;
+		boxs->filbox[boxs->nfilbox++]=bptr; }
 	if(bptr->nfilseg==bptr->maxfilseg)
 		if(expandboxfilsegs(bptr)) return 1;
 	bptr->filseg[bptr->nfilseg++]=segment;
@@ -189,14 +196,34 @@ int boxaddfilseg(boxptr bptr,segmentptr segment) {
 
 
 /* boxaddfilend */
-// Adds end endchar ('m' or 'p') of filament fil to the end lists of box bptr, expanding
-// the lists if needed. Returns 0 for success or 1 for out of memory.
-int boxaddfilend(boxptr bptr,filamentptr fil,char endchar) {
+// Adds end endchar ('m' or 'p') of filament fil to the end lists of box bptr, which is
+// one of the boxes of boxs, expanding the lists if needed. As for boxaddfilseg, this
+// also lists the box in filbox if its filament lists were empty. Returns 0 for success
+// or 1 for out of memory.
+int boxaddfilend(boxssptr boxs,boxptr bptr,filamentptr fil,char endchar) {
+	if(!bptr->nfilseg && !bptr->nfilend) {
+		if(boxs->nfilbox==boxs->maxfilbox)
+			if(expandfilbox(boxs)) return 1;
+		boxs->filbox[boxs->nfilbox++]=bptr; }
 	if(bptr->nfilend==bptr->maxfilend)
 		if(expandboxfilends(bptr)) return 1;
 	bptr->filendfil[bptr->nfilend]=fil;
 	bptr->filendchar[bptr->nfilend++]=endchar;
 	return 0; }
+
+
+/* boxclearfils */
+// Empties the filament segment and end lists of every box. This only visits the boxes
+// that have filaments, which are listed in filbox, so it costs about as much as the
+// number of those boxes rather than the total number of boxes.
+void boxclearfils(boxssptr boxs) {
+	int i;
+
+	for(i=0;i<boxs->nfilbox;i++) {
+		boxs->filbox[i]->nfilseg=0;
+		boxs->filbox[i]->nfilend=0; }
+	boxs->nfilbox=0;
+	return; }
 
 
 /* boxscansphere */
@@ -432,6 +459,24 @@ int expandboxfilends(boxptr bptr) {
 	return 0; }
 
 
+/* expandfilbox */
+// Doubles the size of the boxs list of boxes with filaments (filbox), or allocates it
+// with 16 elements if it was empty. Returns 0 for success or 1 for out of memory.
+int expandfilbox(boxssptr boxs) {
+	boxptr *newlist;
+	int maxlist,i;
+
+	maxlist=boxs->maxfilbox?2*boxs->maxfilbox:16;
+	newlist=(boxptr*) calloc(maxlist,sizeof(boxptr));
+	if(!newlist) return 1;
+	for(i=0;i<boxs->nfilbox;i++)
+		newlist[i]=boxs->filbox[i];
+	free(boxs->filbox);
+	boxs->filbox=newlist;
+	boxs->maxfilbox=maxlist;
+	return 0; }
+
+
 /* boxfree */
 void boxfree(boxptr bptr,int nlist) {
 	int ll;
@@ -501,6 +546,9 @@ boxssptr boxssalloc(int dim) {
 	boxs->min=NULL;
 	boxs->size=NULL;
 	boxs->blist=NULL;
+	boxs->maxfilbox=0;
+	boxs->nfilbox=0;
+	boxs->filbox=NULL;
 
 	CHECKMEM(boxs->side=(int*) calloc(dim,sizeof(int)));
 	for(d=0;d<dim;d++) boxs->side[d]=0;
@@ -520,6 +568,7 @@ boxssptr boxssalloc(int dim) {
 void boxssfree(boxssptr boxs) {
 	if(!boxs) return;
 	boxesfree(boxs->blist,boxs->nbox,boxs->nlist);
+	free(boxs->filbox);
 	free(boxs->size);
 	free(boxs->min);
 	free(boxs->side);
@@ -824,7 +873,8 @@ int boxesupdatelists(simptr sim) {
 	if(sim->mols && sim->mols->condition<SCparams) return 2;
 	if(boxs->blist) {																// box superstructure
 		boxesfree(boxs->blist,boxs->nbox,boxs->nlist);
-		boxs->nbox=0; }
+		boxs->nbox=0;
+		boxs->nfilbox=0; }
 	side=boxs->side;
 	mpbox=boxs->mpbox;
 	if(mpbox<=0 && boxs->boxsize<=0) mpbox=5;

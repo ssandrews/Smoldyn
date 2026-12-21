@@ -3427,10 +3427,15 @@ typedef struct boxsuperstruct {
 	double *min;								// position vector for low corner of space
 	double *size;								// length of each side of a box
 	boxptr *blist; 							// actual array of boxes
+	int maxfilbox;							// allocated size of filbox
+	int nfilbox;								// number of boxes listed in filbox
+	boxptr *filbox;							// boxes whose filament lists aren't empty [i]
 	} *boxssptr;
 \end{lstlisting}
 
 \ttt{boxsuperstruct} (declared in smollib.h) expresses the arrangement of virtual boxes in space, and owns the list of those boxes and the boxes. \ttt{condition} is the current condition of the superstructure and \ttt{sim} is a pointer to the simulation structure that owns this superstructure. \ttt{nlist} is a copy of the number of molecule lists that are used in the molecule superstructure. This is used here, and the \ttt{mol} element of the individual boxes are allocated to this, rather than \ttt{maxlist}, because boxes can potentially use up lots of memory, and this saves allocating memory unnecessarily.
+
+\ttt{filbox} lists the boxes whose filament segment or end lists aren't empty, allocated to size \ttt{maxfilbox} and filled from 0 to \ttt{nfilbox-1}, with each such box listed once. \ttt{boxaddfilseg} and \ttt{boxaddfilend} add a box to it when they add the first filament part to that box, and \ttt{boxclearfils} uses it to empty the filament lists of only those boxes. This way, rebuilding the filament lists of the boxes costs about as much as the number of filament segments, rather than the total number of boxes, which matters when there are many small boxes. The list is emptied when the boxes are rebuilt.
 
 Either \ttt{mpbox} or \ttt{boxsize} are used but not both. Boxes are arranged in a rectangular prism grid and exactly cover all space inside the walls. The structure of the boxes in space is the same as that of a \ttt{dim} rank tensor, allowing tensor indexing routines to be used to convert between box addresses and indices. The box index along the \ttt{d}'th dimension of a point with position \ttt{x[d]} is
 
@@ -3470,13 +3475,17 @@ Determines if any or all of the panel \ttt{pnl} is in the box \ttt{bptr} and ret
 \hfill \\
 Adds molecule \ttt{mptr}, which belongs in live list \ttt{ll}, to the box that is pointed to by \ttt{mptr->box}. Returns 0 for success and 1 if memory could not be allocated during box expansion.
 
-\item[\ttt{int boxaddfilseg(boxptr bptr, segmentptr segment)}] %?? new code
+\item[\ttt{int boxaddfilseg(boxssptr boxs, boxptr bptr, segmentptr segment)}] %?? new code
 \hfill \\
-Adds filament segment \ttt{segment} to the filament segment list of box \ttt{bptr}, expanding the list if needed with \ttt{expandboxfilsegs}. This doesn't check whether the segment is already listed. Returns 0 for success and 1 if memory could not be allocated.
+Adds filament segment \ttt{segment} to the filament segment list of box \ttt{bptr}, which is one of the boxes of \ttt{boxs}, expanding the list if needed with \ttt{expandboxfilsegs}. If the box's filament lists were empty, this also adds the box to the \ttt{filbox} list of \ttt{boxs}. This doesn't check whether the segment is already listed. Returns 0 for success and 1 if memory could not be allocated.
 
-\item[\ttt{int boxaddfilend(boxptr bptr, filamentptr fil, char endchar)}] %?? new code
+\item[\ttt{int boxaddfilend(boxssptr boxs, boxptr bptr, filamentptr fil, char endchar)}] %?? new code
 \hfill \\
-Adds end \ttt{endchar} (`m' or `p') of filament \ttt{fil} to the filament end lists of box \ttt{bptr}, expanding the lists if needed with \ttt{expandboxfilends}. Returns 0 for success and 1 if memory could not be allocated.
+Adds end \ttt{endchar} (`m' or `p') of filament \ttt{fil} to the filament end lists of box \ttt{bptr}, which is one of the boxes of \ttt{boxs}, expanding the lists if needed with \ttt{expandboxfilends}. As for \ttt{boxaddfilseg}, this also adds the box to the \ttt{filbox} list if its filament lists were empty. Returns 0 for success and 1 if memory could not be allocated.
+
+\item[\ttt{void boxclearfils(boxssptr boxs)}] %?? new code
+\hfill \\
+Empties the filament segment and end lists of every box of \ttt{boxs}. This only visits the boxes in the \ttt{filbox} list, so it costs about as much as the number of boxes that have filaments, and then empties that list.
 
 \item[\ttt{void boxremovemol(moleculeptr mptr, int ll)}]
 \hfill \\
@@ -3512,6 +3521,10 @@ Local. Doubles the size of the filament segment list of box \ttt{bptr}, plus 1, 
 \item[\ttt{int expandboxfilends(boxptr bptr)}] %?? new code
 \hfill \\
 Local. Doubles the size of the filament end lists of box \ttt{bptr}, plus 1, keeping the current entries. Returns 0 for success and 1 for insufficient memory.
+
+\item[\ttt{int expandfilbox(boxssptr boxs)}] %?? new code
+\hfill \\
+Local. Doubles the size of the \ttt{filbox} list of \ttt{boxs}, or allocates it with 16 elements if it was empty, keeping the current entries. Returns 0 for success and 1 for insufficient memory.
 
 \item[\ttt{void boxfree(boxptr bptr, int nlist)}]
 \hfill \\

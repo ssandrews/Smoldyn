@@ -521,6 +521,9 @@ typedef struct boxsuperstruct {
     double* min;               // position vector for low corner of space
     double* size;              // length of each side of a box
     boxptr* blist;             // actual array of boxes
+    int maxfilbox;             // allocated size of filbox
+    int nfilbox;               // number of boxes listed in filbox
+    boxptr* filbox;            // boxes whose filament lists aren't empty [i]
 } * boxssptr;
 
 /******************************* Compartments *******************************/

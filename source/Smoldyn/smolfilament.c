@@ -5011,16 +5011,12 @@ void filEndDynamics(simptr sim,filamenttypeptr filtype) {
 // success or 1 for out of memory.
 int filSetBoxLists(simptr sim,int on) {
 	boxssptr boxs;
-	int b;
 
 	if(!sim->filss) return 0;
 	sim->filss->boxlists=on?1:0;
 	if(on) return filBoxesUpdate(sim);
 	boxs=sim->boxs;
-	if(boxs && boxs->blist)
-		for(b=0;b<boxs->nbox;b++) {
-			boxs->blist[b]->nfilseg=0;
-			boxs->blist[b]->nfilend=0; }
+	if(boxs) boxclearfils(boxs);
 	return 0; }
 
 
@@ -5044,7 +5040,7 @@ int filBoxesUpdate(simptr sim) {
 	segmentptr segment;
 	boxssptr boxs;
 	boxptr bptr,bminus,bplus,bnode0;
-	int b,ft,f,seg,nstep;
+	int ft,f,seg,nstep;
 
 	filss=sim->filss;
 	boxs=sim->boxs;
@@ -5054,9 +5050,7 @@ int filBoxesUpdate(simptr sim) {
 #endif
 	if(!filss->boxlists) return 0;
 
-	for(b=0;b<boxs->nbox;b++) {
-		boxs->blist[b]->nfilseg=0;
-		boxs->blist[b]->nfilend=0; }
+	boxclearfils(boxs);
 
 	for(ft=0;ft<filss->ntype;ft++) {
 		filtype=filss->filtypes[ft];
@@ -5066,25 +5060,25 @@ int filBoxesUpdate(simptr sim) {
 			if(boxs->nbox==1) {																// everything is in the one box
 				bptr=boxs->blist[0];
 				for(seg=0;seg<fil->nseg;seg++)
-					if(boxaddfilseg(bptr,fil->segments[seg])) return 1;
-				if(boxaddfilend(bptr,fil,'m') || boxaddfilend(bptr,fil,'p')) return 1;
+					if(boxaddfilseg(boxs,bptr,fil->segments[seg])) return 1;
+				if(boxaddfilend(boxs,bptr,fil,'m') || boxaddfilend(boxs,bptr,fil,'p')) return 1;
 				continue; }
 			bnode0=bminus=pos2box(sim,fil->nodes[0]);
 			for(seg=0;seg<fil->nseg;seg++) {
 				segment=fil->segments[seg];
 				bplus=pos2box(sim,segment->xyzplus);					// each node's box is found once
 				if(bplus==bminus) {
-					if(boxaddfilseg(bminus,segment)) return 1; }
+					if(boxaddfilseg(boxs,bminus,segment)) return 1; }
 				else {
 					bptr=bminus;
 					nstep=0;
 					while(bptr && nstep<=boxs->nbox) {							// a segment can't pass through more boxes than exist
-						if(boxaddfilseg(bptr,segment)) return 1;
+						if(boxaddfilseg(boxs,bptr,segment)) return 1;
 						bptr=line2nextbox(sim,segment->xyzminus,segment->xyzplus,bptr);
 						nstep++; }}
 				bminus=bplus; }
-			if(boxaddfilend(bnode0,fil,'m')) return 1;
-			if(boxaddfilend(bminus,fil,'p')) return 1; }}
+			if(boxaddfilend(boxs,bnode0,fil,'m')) return 1;
+			if(boxaddfilend(boxs,bminus,fil,'p')) return 1; }}
 
 #ifdef FILBOXCHECK
 	if(filBoxesCheck(sim)) simLog(sim,10,"BUG: filament box lists are inconsistent at time %g\n",sim->time);
@@ -5109,7 +5103,7 @@ int filBoxesCheck(simptr sim) {
 	segmentptr segment;
 	boxssptr boxs;
 	boxptr bptr;
-	int b,ft,f,seg,i,j,d,dim,count,inner,outer,end,nerr,nsegtot,nendtot,nseglist,nendlist;
+	int b,ft,f,seg,i,j,d,dim,count,inner,outer,end,nerr,nsegtot,nendtot,nseglist,nendlist,nfilbox;
 	double lo[DIMMAX],hi[DIMMAX],lo2[DIMMAX],hi2[DIMMAX],eps;
 	char endchar;
 
@@ -5119,11 +5113,18 @@ int filBoxesCheck(simptr sim) {
 	dim=sim->dim;
 	nerr=0;
 
-	nseglist=nendlist=0;
+	nseglist=nendlist=nfilbox=0;
 	for(b=0;b<boxs->nbox;b++) {													// listed segments are current, with no duplicates
 		bptr=boxs->blist[b];
 		nseglist+=bptr->nfilseg;
 		nendlist+=bptr->nfilend;
+		if(bptr->nfilseg || bptr->nfilend) {								// boxes with filaments are in filbox, once
+			nfilbox++;
+			count=0;
+			for(i=0;i<boxs->nfilbox;i++)
+				if(boxs->filbox[i]==bptr) count++;
+			if(count!=1) {
+				nerr++;simLog(sim,10,"BUG: box %i has filaments but is listed %i times in the boxes with filaments\n",b,count);}}
 		for(i=0;i<bptr->nfilseg;i++) {
 			segment=bptr->filseg[i];
 			fil=segment->fil;
@@ -5176,6 +5177,8 @@ int filBoxesCheck(simptr sim) {
 				if(count!=1) {
 					nerr++;simLog(sim,10,"BUG: the %s end of filament %s is listed %i times\n",end?"plus":"minus",fil->filname,count);}}}}
 
+	if(nfilbox!=boxs->nfilbox) {
+		nerr++;simLog(sim,10,"BUG: %i boxes have filaments but %i are listed as having them\n",nfilbox,boxs->nfilbox);}
 	if(nendlist!=nendtot) {
 		nerr++;simLog(sim,10,"BUG: boxes list %i filament ends but filaments have %i\n",nendlist,nendtot);}
 	if(nseglist<nsegtot) {
