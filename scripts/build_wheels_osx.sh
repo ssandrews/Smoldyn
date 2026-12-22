@@ -31,7 +31,15 @@ $PYTHON -m pip install matplotlib --upgrade --pre
 $PYTHON -m pip install flaky --upgrade
 $PYTHON -m pip install uv --upgrade
 
-PLATFORM=$($PYTHON -c "import distutils.util; print(distutils.util.get_platform())")
+# The compiled module is built only for this computer's architecture, but some
+# Pythons (such as the universal2 builds that setup-python installs) would tag the
+# wheel for both arm64 and x86_64, which delocate-wheel rejects. So name the
+# architecture explicitly. delocate-wheel then sets the macOS version in the tag
+# from the binaries in the wheel.
+ARCH=$(uname -m)
+export _PYTHON_HOST_PLATFORM="macosx-11.0-$ARCH"
+export ARCHFLAGS="-arch $ARCH"
+PLATFORM=$_PYTHON_HOST_PLATFORM
 
 (
 	mkdir -p _build_wheel && cd _build_wheel
