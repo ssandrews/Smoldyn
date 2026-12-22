@@ -1,11 +1,17 @@
 ## Changelog
 
-### Unreleased
+### 2.77 (12/21/26)
 
+- More work on filaments: interactions with surfaces (softwall, reflect, repel, block, adsorb, desorb, and branch), contact forces between filaments, surfaces that move in response to filament forces, a barbed end state with Brownian ratchet elongation, persistence length, viscosity and rotational mobility parameters, and a more robust Implicit integrator.
+- Checked and corrected units for surface, emitter and filament inputs and outputs. The barbed end `elongation_rate` statement changed and isn't backward compatible.
+- Added the Smoldyn GUI (source/SmoldynGUI), an optional graphical interface that opens, runs, plots and edits models. It needs Rust to build.
+- Added Libsmoldyn functions for reading a simulation's state, output files, mobilities, reaction counts, and filaments.
 - Text-only simulations in a terminal show a progress bar (from Junjie's filament branch).
 - Rebuilding filament box lists is faster when there are many boxes (from Junjie's filament branch).
 - Reseeding the random number generator now gives reproducible Gaussian random numbers (from Junjie's filament branch).
 - Reseeding also regenerates the random number table for diffusion, so the simulation after a reseed depends only on the seed, and `gauss_table_size` before `random_seed` no longer makes runs irreproducible.
+- Python wheels on PyPI are again built for each Python version and platform. The 2.76 wheels only worked on Apple-silicon Macs with Python 3.14 and on x86-64 Linux with Python 3.10.
+- Fixed bugs: flags passed to Libsmoldyn and Python when loading a file were ignored; runtime commands ran twice per step when a simulation was run in pieces; numbered output files lost their suffix on Linux; translucent 3-D surfaces rendered incorrectly.
 
 ### 2.76 (10/21/26)
 
