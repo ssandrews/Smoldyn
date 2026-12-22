@@ -45,5 +45,9 @@ jobs:
           SMOLDYN_PYPI_TOKEN: ${{ secrets.SMOLDYN_PYPI_TOKEN }}
         run: |
           cd build
+          if [ -z "$SMOLDYN_PYPI_TOKEN" ]; then
+            echo "No PyPI token (pull requests from forks don't get one). Not uploading."
+            exit 0
+          fi
           python -m pip install twine --upgrade
-          python -m twine upload -u __token__ -p "$SMOLDYN_PYPI_TOKEN" *.whl --skip-existing || echo "Failed to upload"
+          python -m twine upload -u __token__ -p "$SMOLDYN_PYPI_TOKEN" *.whl --skip-existing

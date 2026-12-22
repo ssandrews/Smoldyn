@@ -11,9 +11,19 @@ rm -rf "$WHEELHOUSE" && mkdir -p "$WHEELHOUSE"
 
 PYDIR310=/opt/python/cp310-cp310/
 
-# all python3 version can use this wheel.
-for PYDIR in $PYDIR310; do
+# Each wheel works with only the Python version it was built for, so build one for
+# every supported version.
+for PYVER in 310 311 312 313 314; do
+	PYDIR=/opt/python/cp$PYVER-cp$PYVER/
 	PYTHON=$PYDIR/bin/python
+	if [ ! -x "$PYTHON" ]; then
+		echo "Python $PYVER not found at $PYDIR"
+		exit 1
+	fi
+
+	# CMake builds the compiled module in the source tree, so remove the one for the
+	# previous Python version, which would otherwise go into this wheel too.
+	rm -f "$SCRIPT_DIR"/../source/python/smoldyn/_smoldyn*
 
 	# dependencies
 	$PYTHON -m pip install auditwheel pytest setuptools

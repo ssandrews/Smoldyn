@@ -74,9 +74,12 @@ add_custom_target(copy_python_tree ALL
 
 target_link_libraries(_smoldyn PRIVATE _pysmoldyn)
 
-# copy pyproject.toml.in to pyproject.toml
+# copy pyproject.toml.in to pyproject.toml, and setup.py, which makes the wheel's
+# tag name the Python version and platform
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/pyproject.toml.in
     ${PY_SMOLDYN_OUTDIR}/pyproject.toml)
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/setup.py
+    ${PY_SMOLDYN_OUTDIR}/setup.py COPYONLY)
 
 add_custom_target(wheel ALL
     DEPENDS _smoldyn
