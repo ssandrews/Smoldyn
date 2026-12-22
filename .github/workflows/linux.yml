@@ -44,8 +44,9 @@ jobs:
           python -c "import smoldyn; print(smoldyn.__file__); print(smoldyn.__version__)"
 
       # BioSimulators
+      # The BioSimulators image uses Python 3.10, so only that job's wheel installs in it.
       - name: Build BioSimulators Docker image
-        if: matrix.python-version >= '3.10'
+        if: matrix.python-version == '3.10'
         run: |
           cp build/smoldyn*.whl scripts/
           cd scripts
