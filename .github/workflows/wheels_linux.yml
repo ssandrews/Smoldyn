@@ -18,7 +18,7 @@ jobs:
     env:
       SMOLDYN_PYPI_TOKEN: ${{ secrets.SMOLDYN_PYPI_TOKEN }}
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v7
       - name: Building wheel in ManuLinux container
         run: |
           ls -ltR
