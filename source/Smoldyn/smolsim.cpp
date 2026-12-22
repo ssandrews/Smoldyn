@@ -305,7 +305,6 @@ simptr simalloc(const char *fileroot) {
 	sim->flags=NULL;
 	sim->clockstt=time(NULL);
 	sim->elapsedtime=0;
-	Simsetrandseed(sim,-1);
 	for(et=(EventType)0;et<ETMAX;et=(EventType)(et+1)) sim->eventcount[et]=0;
 	sim->maxvar=0;
 	sim->nvar=0;
@@ -332,6 +331,7 @@ simptr simalloc(const char *fileroot) {
 	sim->filss=NULL;
 	sim->cmds=NULL;
 	sim->graphss=NULL;
+	Simsetrandseed(sim,-1);						// after sim->mols is set, because this refills its Gaussian table
 
 	sim->diffusefn=&diffuse;
 	sim->surfaceboundfn=&checksurfacebound;
