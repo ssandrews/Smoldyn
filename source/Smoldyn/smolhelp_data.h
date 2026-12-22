@@ -1851,7 +1851,9 @@ static const smolhelpentry SmolHelpData[SMOLHELP_NENTRY]={
 	{"command","Simulation control commands",0,"setrandseed",
 		"  setrandseed seed",
 		"    Sets the random number seed to the specified integer value. If the seed\n"
-		"    listed is less than 0, the current time is used for the seed."},
+		"    listed is less than 0, the current time is used for the seed. This also\n"
+		"    regenerates the table of random numbers that diffusion uses, so that the\n"
+		"    simulation after this command depends only on the seed."},
 	{"command","Simulation control commands",0,"setgraphics",
 		"  setgraphics type",
 		"    Sets the display graphics to type type. If graphics were not set up\n"

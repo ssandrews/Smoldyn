@@ -5,6 +5,7 @@
 - Text-only simulations in a terminal show a progress bar (from Junjie's filament branch).
 - Rebuilding filament box lists is faster when there are many boxes (from Junjie's filament branch).
 - Reseeding the random number generator now gives reproducible Gaussian random numbers (from Junjie's filament branch).
+- Reseeding also regenerates the random number table for diffusion, so the simulation after a reseed depends only on the seed, and `gauss_table_size` before `random_seed` no longer makes runs irreproducible.
 
 ### 2.76 (10/21/26)
 

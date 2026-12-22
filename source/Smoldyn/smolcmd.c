@@ -394,12 +394,10 @@ enum CMDcode cmdsetrandseed(simptr sim,cmdptr cmd,char *line2) {
 	long int seed;
 
 	if(line2 && !strcmp(line2,"cmdtype")) return CMDcontrol;
-	(void)sim;
 	SCMDCHECK(line2,"missing argument");
 	itct=sscanf(line2,"%li",&seed);
 	SCMDCHECK(itct==1,"cannot read seed");
-	if(seed<0) randomize((long int) time(NULL));
-	else randomize((long int) seed);
+	Simsetrandseed(sim,seed);					// a negative seed uses the current time
 	return CMDok; }
 
 

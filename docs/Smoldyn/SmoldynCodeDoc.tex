@@ -1494,9 +1494,13 @@ Writes molecule position in \ttt{mptr->pos} to \ttt{string} using ``\%g" formatt
 
 \item[\underline{set structure values}]
 
+\item[\ttt{void molsfillgausstable(simptr sim)}]
+\hfill \\
+Fills the Gaussian look-up table that diffusion uses with new random values from the current random number generator state, keeping the table size. \ttt{Simsetrandseed} calls this after setting the seed, so that diffusion depends only on the seed. This does nothing if the table hasn't been allocated yet.
+
 \item[\ttt{int molssetgausstable(simptr sim, int size)}]
 \hfill \\
-Sets the size of the Gaussian look-up table to \ttt{size} and also allocates the table, if needed. Setting \ttt{size} to 0 or a negative number keeps the current size if it has already been allocated, or creates a table with the default size (4096) if not. Otherwise, \ttt{size} is required to be an integer power of two. This will replace an existing table if the new size if different from the previous one. Returns 0 for success, 1 for insufficient memory, or 3 if the size is not an integer power of two.
+Sets the size of the Gaussian look-up table to \ttt{size} and also allocates the table, if needed, filling it with \ttt{molsfillgausstable}. Setting \ttt{size} to 0 or a negative number keeps the current size if it has already been allocated, or creates a table with the default size (4096) if not. Otherwise, \ttt{size} is required to be an integer power of two. This will replace an existing table if the new size if different from the previous one. Returns 0 for success, 1 for insufficient memory, or 3 if the size is not an integer power of two.
 
 \item[\ttt{void molsetdifc(simptr sim, int ident, int *index, enum MolecState ms, double difc)}]
 \hfill \\
@@ -6262,7 +6266,7 @@ Returns the version number of Smoldyn. This reads the \ttt{VERSION} string from 
 
 \item[\ttt{void Simsetrandseed(simptr sim, long int randseed)}]
 \hfill \\
-Sets the random number generator seed to \ttt{seed} if \ttt{seed} is at least 0, and sets it to the current time value if \ttt{seed} is less than 0.
+Sets the random number generator seed to \ttt{randseed} if \ttt{randseed} is at least 0, and sets it to the current time value if \ttt{randseed} is less than 0, and records the seed in \ttt{sim->randseed}. It also refills the Gaussian look-up table for diffusion, if there is one, with \ttt{molsfillgausstable}, so that the random numbers that follow depend only on the seed. This is the only function that sets the seed, used by the \ttt{random\_seed} statement, the \ttt{setrandseed} command, and \ttt{smolSetRandomSeed}.
 
 \item[\underline{memory management}]
 
@@ -6524,7 +6528,7 @@ Sets the command superstructure flag value.
 
 \item[\ttt{enum CMDcode cmdsetrandseed(simptr sim, cmdptr cmd, char *line2)}]
 \hfill \\
-Sets the random number seed. Negative values indicate that the current time should be used.
+Sets the random number seed with \ttt{Simsetrandseed}, which also refills the Gaussian look-up table for diffusion. Negative values indicate that the current time should be used.
 
 \item[\ttt{enum CMDcode cmdsetgraphics(simptr sim, cmdptr cmd, char *line2)}]
 \hfill \\
@@ -6543,10 +6547,6 @@ Overwrites a prior output file. See the user manual.
 \item[\ttt{enum CMDcode cmdincrementfile(simptr sim, cmdptr cmd, char *line2)}]
 \hfill \\
 Closes a file, increments the name and opens that one for output. See the user manual.
-
-\item[\ttt{enum CMDcode cmdsetrandseed(simptr sim, cmdptr cmd, char *line2)}]
-\hfill \\
-Sets the random number seed.
 
 \item[\underline{conditional}]
 

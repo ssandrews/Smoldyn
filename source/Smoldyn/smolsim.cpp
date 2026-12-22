@@ -275,9 +275,13 @@ double simversionnumber(void) {
 
 
 /* Simsetrandseed */
+// Sets the random number seed to randseed, or to the current time if randseed is
+// negative, and records it. It also refills the Gaussian lookup table for diffusion, if
+// there is one, so that the random numbers that follow depend only on the seed.
 void Simsetrandseed(simptr sim,long int randseed) {
 	if(!sim) return;
 	sim->randseed=randomize(randseed);
+	molsfillgausstable(sim);
 	return; }
 
 

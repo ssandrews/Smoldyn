@@ -72,6 +72,7 @@ int molstring2index1(simptr sim,const char *str,enum MolecState *msptr,int **ind
 int moladdspeciesgroup(simptr sim,const char *group,char *species,int imol);
 
 // set structure values
+void molsfillgausstable(simptr sim);
 int molssetgausstable(simptr sim,int size);
 void molsetdifc(simptr sim,int ident,int *index,enum MolecState ms,double difc);
 int molsetdifm(simptr sim,int ident,int *index,enum MolecState ms,double *difm);

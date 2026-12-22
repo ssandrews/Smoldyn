@@ -777,6 +777,21 @@ char *molpos2string(simptr sim,moleculeptr mptr,char *string) {
 /******************************************************************************/
 
 
+/* molsfillgausstable */
+// Fills the Gaussian lookup table that diffusion uses with new random values from the
+// current random number generator state, keeping the table size. Simsetrandseed calls
+// this after setting the seed, so diffusion depends only on the seed. Does nothing if
+// the table hasn't been allocated yet.
+void molsfillgausstable(simptr sim) {
+	molssptr mols;
+
+	mols=sim->mols;
+	if(!mols || !mols->gausstbl) return;
+	randtableD(mols->gausstbl,mols->ngausstbl,1);
+	randshuffletableD(mols->gausstbl,mols->ngausstbl);
+	return; }
+
+
 /* molssetgausstable */
 int molssetgausstable(simptr sim,int size) {
 	int er;
@@ -793,12 +808,10 @@ int molssetgausstable(simptr sim,int size) {
 
 	newtable=(double*) calloc(size,sizeof(double));
 	CHECKMEM(newtable);
-	randtableD(newtable,size,1);
-	randshuffletableD(newtable,size);
-
 	if(mols->gausstbl) free(mols->gausstbl);
 	mols->ngausstbl=size;
 	mols->gausstbl=newtable;
+	molsfillgausstable(sim);
 	return 0;
 failure:
 	simLog(sim,10,"Unable to allocate memory in molssetgausstable");

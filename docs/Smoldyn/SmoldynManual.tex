@@ -4133,7 +4133,7 @@ Sets the global command flag value to $number$, which can be a floating point va
 
 \item{\ttt{setrandseed} $seed$}
 
-Sets the random number seed to the specified integer value. If the seed listed is less than 0, the current time is used for the seed.
+Sets the random number seed to the specified integer value. If the seed listed is less than 0, the current time is used for the seed. This also regenerates the table of random numbers that diffusion uses, so that the simulation after this command depends only on the seed.
 
 \item{\ttt{setgraphics} $type$}
 
